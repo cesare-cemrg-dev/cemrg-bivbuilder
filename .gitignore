@@ -1,0 +1,32 @@
+# Python
+__pycache__/
+*.pyc
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+.coverage
+
+# Data (Don't commit large medical images)
+data/
+*.nii.gz
+*.vtp
+*.vtk
+*.dcm
+
+shell/
+batch/
+
+# IDEs
+.vscode/
+.idea/
+
+# Environment
+.env
+
+PROJECTSCAR_ENV_SETUP
+REMOTE_TESTS_VARS
+
+CLAUDE.md
+.claude/
+.claude/**
