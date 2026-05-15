@@ -1,0 +1,113 @@
+"""Thin config loader. Reads YAML, returns Subject + DetectionParams.
+
+Override config path with --config (or SCAR_CONFIG env var).
+Override patient_id with --patient-id.
+"""
+import argparse
+import os
+from pathlib import Path
+
+import yaml
+
+from subject import DetectionParams, Subject
+
+DEFAULT_CONFIG = Path(__file__).resolve().parent / "config.yaml"
+
+_SUBJECT_LAYOUT_KEYS = (
+    "cvi42wsx_dirname",
+    "dicom_dirname",
+    "pickle_dirname",
+    "output_dirname",
+    "mesh_name",
+    "scar_nifti_name",
+)
+
+
+def _config_path(override: Path | None = None) -> Path:
+    if override is not None:
+        return Path(override)
+    return Path(os.environ.get("SCAR_CONFIG", DEFAULT_CONFIG))
+
+
+def _read(config_path: Path | None = None) -> dict:
+    path = _config_path(config_path)
+    if not path.exists():
+        raise FileNotFoundError(
+            f"Config not found: {path}. Run `python 0_setup_project.py` "
+            f"or copy config.example.yaml to config.yaml."
+        )
+    with path.open() as f:
+        return yaml.safe_load(f) or {}
+
+
+def load_subject(patient_id: str | None = None,
+                 config_path: Path | None = None) -> Subject:
+    cfg = _read(config_path)
+    pid = patient_id or cfg.get("patient_id")
+    if not pid:
+        raise ValueError("patient_id not set in config and none passed in.")
+
+    base_dir = _config_path(config_path).parent
+    data_root = (base_dir / cfg["data_root"]).resolve()
+    mesh_root = (base_dir / cfg["mesh_root"]).resolve()
+    carp = Path(cfg["carp_install_dir"]).expanduser().resolve()
+
+    overrides = {k: cfg[k] for k in _SUBJECT_LAYOUT_KEYS if k in cfg}
+    return Subject(
+        patient_id=pid,
+        data_root=data_root,
+        mesh_root=mesh_root,
+        carp_install_dir=carp,
+        **overrides,
+    )
+
+
+def load_detection_params(config_path: Path | None = None) -> DetectionParams:
+    det = _read(config_path).get("detection", {}) or {}
+    return DetectionParams(
+        method=det.get("method", "nsd"),
+        n_sd=float(det.get("n_sd", 3.0)),
+        min_scar_size=int(det.get("min_scar_size", 5)),
+        fallback_method=det.get("fallback_method", "nearest"),
+    )
+
+
+def build_arg_parser(description: str = "") -> argparse.ArgumentParser:
+    """Base parser shared by every pipeline script.
+
+    Add script-specific args by calling `parser.add_argument(...)` on the
+    return value before `parse_args()`.
+    """
+    p = argparse.ArgumentParser(description=description)
+    p.add_argument(
+        "-c", "--config",
+        type=Path,
+        default=None,
+        required=True,
+        help="Path to config YAML (default: ./config.yaml or $SCAR_CONFIG).",
+    )
+    p.add_argument(
+        "-p", "--patient-id",
+        type=str,
+        default=None,
+        help="Override the patient_id field in the config.",
+    )
+    return p
+
+
+def subject_from_args(args: argparse.Namespace) -> Subject:
+    return load_subject(patient_id=args.patient_id, config_path=args.config)
+
+
+def detection_params_from_args(args: argparse.Namespace) -> DetectionParams:
+    """Honour any --method/--n-sd/--min-scar-size/--fallback-method overrides."""
+    base = load_detection_params(config_path=args.config)
+    return DetectionParams(
+        method=getattr(args, "method", None) or base.method,
+        n_sd=args.n_sd if getattr(args, "n_sd", None) is not None else base.n_sd,
+        min_scar_size=(args.min_scar_size
+                       if getattr(args, "min_scar_size", None) is not None
+                       else base.min_scar_size),
+        fallback_method=(getattr(args, "fallback_method", None)
+                         or base.fallback_method),
+    )

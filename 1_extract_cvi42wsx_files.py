@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """
 Created on Mon Feb 10 08:57:45 2025
 
@@ -12,10 +11,12 @@ Created on Mon Feb 10 08:57:45 2025
     point coordinates and save them in a pickle file for each image slice.
     """
 import os
-import sys
+import glob
 import pickle
 import numpy as np
 from xml.dom import minidom
+
+from config import build_arg_parser, subject_from_args
 
 
 def keepElementNodes(nodes):
@@ -84,24 +85,22 @@ def parseFile(xml_name, output_dir):
             pickle.dump(contours, f)
 
 ############################ extract files and save in pickle###
-import os
-import glob
-def createFolder(directory):
-    try:
-        if not os.path.exists(directory):
-            os.makedirs(directory)
-    except OSError:
-        print ('Error: Creating directory. ' +  directory)
-path='/media/sm5223/8TB_internal/HCM/code/scar_data/contour_code_aq/p5/CMR workspace 2021'
-pathdata=glob.glob(os.path.join(path,'*.cvi42wsx'))
-paths='/media/sm5223/8TB_internal/HCM/code/scar_data/contour_code_aq/p5/SAX_data_AA'
-for i in range(0,len(pathdata)):
-    print(i)
-    pathfile=pathdata[i]
-    print(pathfile)
-    #sp=pathfile.split('\\')[-3]+'\\'+pathfile.split('\\')[-2]
-    sp=pathfile.split('/')[-1]
-    output_dir=os.path.join(paths,sp)
-    createFolder(output_dir)
-    ff=parseFile(pathfile, output_dir)
-    #break
+
+def main(subj):
+    cvi42wsx_dir = subj.cvi42wsx_dir
+    pickle_root = subj.pickle_dir
+    pathdata = glob.glob(os.path.join(str(cvi42wsx_dir), '*.cvi42wsx'))
+    for i, pathfile in enumerate(pathdata):
+        print(i)
+        print(pathfile)
+        sp = os.path.basename(pathfile)
+        output_dir = os.path.join(str(pickle_root), sp)
+        os.makedirs(output_dir, exist_ok=True)
+        parseFile(pathfile, output_dir)
+
+
+if __name__ == "__main__":
+    parser = build_arg_parser(
+        "Parse CVI42 cvi42wsx XML files into per-UID contour pickles."
+    )
+    main(subject_from_args(parser.parse_args()))

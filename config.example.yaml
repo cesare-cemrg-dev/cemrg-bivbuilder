@@ -1,0 +1,20 @@
+# Copy to config.yaml and edit. config.yaml is gitignored.
+# Override the path of this file with the SCAR_CONFIG env var.
+
+patient_id: p5
+data_root: ./data
+mesh_root: ./data/mesh
+carp_install_dir: /opt/CARPentry_ICL_latest
+
+# Optional layout overrides (defaults shown):
+# cvi42wsx_dirname: cvi42wsx
+# dicom_dirname: dicom
+# pickle_dirname: SAX_data_AA
+# output_dirname: output_nearest
+# mesh_name: torso_tet
+
+detection:
+  method: nsd            # "nsd" or "fwhm"
+  n_sd: 3
+  min_scar_size: 5
+  fallback_method: nearest

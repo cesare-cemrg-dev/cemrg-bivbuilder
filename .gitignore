@@ -23,6 +23,7 @@ batch/
 
 # Environment
 .env
+config.yaml
 
 PROJECTSCAR_ENV_SETUP
 REMOTE_TESTS_VARS

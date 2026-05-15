@@ -14,6 +14,12 @@ import pydicom
 from skimage import io
 import matplotlib.pyplot as plt
 
+from config import (
+    build_arg_parser,
+    detection_params_from_args,
+    subject_from_args,
+)
+
 __author__  = 'Shambhavi Malik'
 __date__    = '2026/01/19 15:36:41'
 __version__ = '1.0'
@@ -748,32 +754,60 @@ def print_summary_with_fallback(stats_all, all_results, output_dir):
     print(f"\n Outputs saved to: {output_dir}")
 
 
-if __name__ == "__main__":
-    #------------#
-    # File Paths # 
-    #------------#
-    lge_dicom_dir = "/media/sm5223/8TB_internal/HCM/code/scar_data/contour_code_aq/p5/HARTLEY_DAVID_MICHAEL_058Y_MRI_2021"
-    pickle_dir = "/media/sm5223/8TB_internal/HCM/code/scar_data/contour_code_aq/p5/SAX_data_AA/HARTLEYDAVIDMICHAEL202102040942561.2.840.846310145.7.1.1.12480545.cvi42wsx"
-    output_images_dir = "/media/sm5223/8TB_internal/HCM/code/scar_data/contour_code_aq/p5/output_nearest/images"
-    output_masks_dir = "/media/sm5223/8TB_internal/HCM/code/scar_data/contour_code_aq/p5/output_nearest/masks"
-    output_viz_dir = "/media/sm5223/8TB_internal/HCM/code/scar_data/contour_code_aq/p5/output_nearest/visualizations"
-    
-    # Detection parameters
-    method = 'nsd'  # 'fwhm' or 'nsd'
-    n_sd = 5
-    min_scar_size = 5
-    
-    # Fallback strategy for slices without saReferenceMyoContour
-    fallback_method = 'nearest'  # Options: 'average', 'nearest', 'auto'
-    
+def _resolve_pickle_dir(subj):
+    """Script 1 writes pickles under <pickle_root>/<cvi42wsx-filename>/.
+    If a single subdir exists, use it; otherwise use pickle_dir itself."""
+    root = subj.pickle_dir
+    if root.is_dir():
+        subdirs = [p for p in root.iterdir() if p.is_dir()]
+        if len(subdirs) == 1:
+            return subdirs[0]
+    return root
+
+
+def main(subj, params):
+    pickle_dir = _resolve_pickle_dir(subj)
     stats, results = process_with_reference_fallback(
-        lge_dicom_dir=lge_dicom_dir,
-        pickle_dir=pickle_dir,
-        output_masks_dir=output_masks_dir,
-        output_images_dir=output_images_dir,
-        output_viz_dir=output_viz_dir,
-        method=method,
-        n_sd=n_sd,
-        min_scar_size=min_scar_size,
-        fallback_method=fallback_method
+        lge_dicom_dir=str(subj.dicom_dir),
+        pickle_dir=str(pickle_dir),
+        output_masks_dir=str(subj.masks_dir),
+        output_images_dir=str(subj.images_dir),
+        output_viz_dir=str(subj.viz_dir),
+        method=params.method,
+        n_sd=params.n_sd,
+        min_scar_size=params.min_scar_size,
+        fallback_method=params.fallback_method,
     )
+    return stats, results
+
+
+if __name__ == "__main__":
+    parser = build_arg_parser(
+        "Detect scar from LGE DICOMs using CVI42 contours with fallback."
+    )
+    parser.add_argument(
+        "--method",
+        choices=("nsd", "fwhm"),
+        default=None,
+        help="Thresholding method (overrides config).",
+    )
+    parser.add_argument(
+        "--n-sd",
+        type=float,
+        default=None,
+        help="Number of SDs above reference myo mean (nsd method).",
+    )
+    parser.add_argument(
+        "--min-scar-size",
+        type=int,
+        default=None,
+        help="Minimum connected-component size to keep (pixels).",
+    )
+    parser.add_argument(
+        "--fallback-method",
+        choices=("average", "nearest", "auto"),
+        default=None,
+        help="Strategy when saReferenceMyoContour is missing on a slice.",
+    )
+    args = parser.parse_args()
+    main(subject_from_args(args), detection_params_from_args(args))

@@ -9,6 +9,8 @@ Saves contour image and masks (.png) as nifti files
 import glob
 import SimpleITK as sitk
 
+from config import build_arg_parser, subject_from_args
+
 __author__  = 'Shambhavi Malik'
 __date__    = '2025/02/11 14:40:23'
 __version__ = '1.0'
@@ -67,22 +69,20 @@ def save_nifti(path_to_png: str,
     return
 
 
-def main():
-    # Path to files
-    base_path = '/media/sm5223/8TB_internal/HCM/code/scar_data/contour_code_aq/p5/output_nearest'
-
-    path_to_images = base_path + '/images'
-    path_to_masks = base_path + '/masks'
+def main(subj):
+    path_to_images = str(subj.images_dir)
+    path_to_masks = str(subj.masks_dir)
 
     save_as_series = True
     order = [2, 9, 3, 10, 4, 11, 5, 12]
-    
-    # Save images and masks as nifti 
+
     save_nifti(path_to_images, 'volume', order, save_as_series)
     save_nifti(path_to_masks, 'segmentation', order, save_as_series)
     print('Nifti files saved successfully!')
-    
+
 
 if __name__ == '__main__':
-    main()
-    
+    parser = build_arg_parser(
+        "Convert PNG image/mask stacks to NIfTI series."
+    )
+    main(subject_from_args(parser.parse_args()))

@@ -1,0 +1,12 @@
+numpy
+scipy
+pandas
+matplotlib
+pyyaml
+pydicom
+SimpleITK
+nibabel
+scikit-image
+scikit-learn
+opencv-python
+vtk

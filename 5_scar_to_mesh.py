@@ -39,6 +39,8 @@ import matplotlib.pyplot as plt
 from mpl_toolkits.mplot3d import Axes3D
 from sklearn.neighbors import NearestNeighbors
 
+from config import build_arg_parser, subject_from_args
+
 __author__  = 'Shambhavi Malik'
 __date__    = '2026/04/01'
 __version__ = '1.5'
@@ -47,13 +49,19 @@ __email__   = 's.malik23@imperial.ac.uk'
 #-------#
 # Setup #
 #-------#
-patient_id = 'p5'
+# Module-level execution is a known gotcha for this script: top-level
+# code runs the whole pipeline on import. parse_known_args keeps things
+# tolerable for ad-hoc imports while still honouring CLI flags when run
+# as __main__.
+_parser = build_arg_parser("Tag scar onto mesh elements via transmural-weighted ICP.")
+_args, _ = _parser.parse_known_args()
+_subj = subject_from_args(_args)
 
-scar_seg_path = f'/media/sm5223/8TB_internal/HCM/code/scar_data/contour_code_aq/{patient_id}/output_nearest/scar_registered_apex_aware.nii.gz'
-mesh_path     = f'/media/sm5223/8TB_internal/co_registration_project/data_dir/{patient_id}/mesh'
-
-CARP_INSTALL_DIR = "/home/sm5223/Desktop/image_processing/2025_0515_CARPentry_ICL_latest/CARPentry_ICL_latest"
-meshtoolloc      = CARP_INSTALL_DIR + "/meshtool/meshtool"
+patient_id       = _subj.patient_id
+scar_seg_path    = str(_subj.scar_nifti)
+mesh_path        = str(_subj.mesh_dir)
+CARP_INSTALL_DIR = str(_subj.carp_install_dir)
+meshtoolloc      = str(_subj.meshtool_bin)
 
 meshname   = 'LV_myo'
 
