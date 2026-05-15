@@ -14,12 +14,22 @@ from subject import DetectionParams, Subject
 DEFAULT_CONFIG = Path(__file__).resolve().parent / "config.yaml"
 
 _SUBJECT_LAYOUT_KEYS = (
+    # subject-data dirnames
     "cvi42wsx_dirname",
     "dicom_dirname",
     "pickle_dirname",
     "output_dirname",
-    "mesh_name",
-    "scar_nifti_name",
+    "config_dirname",
+    # mesh-side layout
+    "mesh_subdir",
+    "torso_mesh_name",
+    "lv_myo_name",
+    # filename templates
+    "cine_stack_template",
+    "volume_nifti_name",
+    "segmentation_nifti_name",
+    "scar_registered_name",
+    "registration_viz_name",
 )
 
 
@@ -47,7 +57,8 @@ def load_subject(patient_id: str | None = None,
     if not pid:
         raise ValueError("patient_id not set in config and none passed in.")
 
-    base_dir = _config_path(config_path).parent
+    config_file = _config_path(config_path).resolve()
+    base_dir = config_file.parent
     data_root = (base_dir / cfg["data_root"]).resolve()
     mesh_root = (base_dir / cfg["mesh_root"]).resolve()
     carp = Path(cfg["carp_install_dir"]).expanduser().resolve()
@@ -56,6 +67,7 @@ def load_subject(patient_id: str | None = None,
     return Subject(
         patient_id=pid,
         data_root=data_root,
+        config_file=config_file,
         mesh_root=mesh_root,
         carp_install_dir=carp,
         **overrides,

@@ -757,7 +757,7 @@ def print_summary_with_fallback(stats_all, all_results, output_dir):
 def _resolve_pickle_dir(subj):
     """Script 1 writes pickles under <pickle_root>/<cvi42wsx-filename>/.
     If a single subdir exists, use it; otherwise use pickle_dir itself."""
-    root = subj.pickle_dir
+    root = subj.paths.pickle_dir
     if root.is_dir():
         subdirs = [p for p in root.iterdir() if p.is_dir()]
         if len(subdirs) == 1:
@@ -768,11 +768,11 @@ def _resolve_pickle_dir(subj):
 def main(subj, params):
     pickle_dir = _resolve_pickle_dir(subj)
     stats, results = process_with_reference_fallback(
-        lge_dicom_dir=str(subj.dicom_dir),
+        lge_dicom_dir=str(subj.paths.dicom_dir),
         pickle_dir=str(pickle_dir),
-        output_masks_dir=str(subj.masks_dir),
-        output_images_dir=str(subj.images_dir),
-        output_viz_dir=str(subj.viz_dir),
+        output_masks_dir=str(subj.paths.output_masks_dir),
+        output_images_dir=str(subj.paths.output_images_dir),
+        output_viz_dir=str(subj.paths.output_viz_dir),
         method=params.method,
         n_sd=params.n_sd,
         min_scar_size=params.min_scar_size,

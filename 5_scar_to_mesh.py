@@ -58,8 +58,8 @@ _args, _ = _parser.parse_known_args()
 _subj = subject_from_args(_args)
 
 patient_id       = _subj.patient_id
-scar_seg_path    = str(_subj.scar_nifti)
-mesh_path        = str(_subj.mesh_dir)
+scar_seg_path    = str(_subj.paths.output_scar_nifti)
+mesh_path        = str(_subj.paths.output_mesh_dir)
 CARP_INSTALL_DIR = str(_subj.carp_install_dir)
 meshtoolloc      = str(_subj.meshtool_bin)
 

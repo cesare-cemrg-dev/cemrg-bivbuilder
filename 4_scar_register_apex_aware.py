@@ -65,11 +65,11 @@ def main(subj):
     # Load data #
     #-----------#
     print("\nLoading data...")
-    os.chdir(subj.output_dir)
+    os.chdir(subj.paths.output_dir)
 
-    cine_nii = nib.load("Patient-5-LVSA-stack.nii.gz")
-    lge_nii  = nib.load("volume.nii.gz")
-    scar_nii = nib.load("segmentation.nii.gz")
+    cine_nii = nib.load(subj.paths.cine_stack)
+    lge_nii  = nib.load(subj.paths.volume_nifti)
+    scar_nii = nib.load(subj.paths.segmentation_nifti)
 
     try:
         cine_myo_nii = nib.load("cine_myocardium.nii.gz")

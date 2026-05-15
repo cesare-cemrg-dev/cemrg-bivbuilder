@@ -1,75 +1,226 @@
 """Subject: per-patient path contract for the scar pipeline.
 
-Pure data. No file I/O, no parsing. Constructable for non-existent
-patients; consuming code is responsible for failing loudly if a
-referenced path is missing on disk.
+Two frozen dataclasses:
+
+- ``SubjectPaths`` is the typed bundle of every per-subject artefact path
+  the pipeline reads or writes.  No I/O, no parsing.
+- ``Subject`` carries the constructor inputs, computes a ``SubjectPaths``
+  in ``__post_init__``, and exposes it as ``subj.paths``.
+
+Helpers ``create_workspace`` and ``to_json`` are module-level functions
+(not methods) so the contract itself stays pure.
+
+Constructor coupling note
+-------------------------
+``data_root`` is a true per-subject root.  ``mesh_root`` and
+``carp_install_dir`` are *system / runner* config; they're kept on
+``Subject`` for now so config.py and the existing scripts keep working,
+but they should move to a runner-config dataclass when the suite refactor
+(S2/S3 in ``.claude/pycermg_plan.html``) lands.  The one genuinely
+runner-side accessor (``meshtool_bin``) lives on ``Subject`` itself, not
+inside ``SubjectPaths`` -- that's the seam to delete when the runners
+take over.
 """
-from dataclasses import dataclass
+from __future__ import annotations
+
+import json
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 
+# --------------------------------------------------------------------- #
+# Per-subject data paths                                                 #
+# --------------------------------------------------------------------- #
+@dataclass(frozen=True)
+class SubjectPaths:
+    """The strict per-subject file contract.
+
+    Every path the five scripts read or write, resolved against the roots
+    and layout overrides supplied to ``Subject``.  No system config here
+    (no ``meshtool_bin``, no CARP install).
+    """
+
+    # Identity and roots
+    patient_id: str
+    root: Path                         # data_root, parent of all subjects
+    subject_dir: Path                  # <root>/<patient_id>/
+    config_file: Path                  # config.yaml that built this subject (provenance)
+    config_dir: Path                   # project-level: <root>/config/  (labels.yaml home)
+
+    # 01 Inputs
+    dicom_dir: Path                    # <subject_dir>/<dicom_dirname>/
+    contours_dir: Path                 # <subject_dir>/<cvi42wsx_dirname>/  (CVI42 workspace)
+
+    # 01 Output (script 1)
+    pickle_dir: Path                   # <subject_dir>/SAX_data_AA/<wsx-name>/<UID>.pickle
+
+    # 02 output_nearest layout (scripts 2 + 3 + 4 share)
+    output_dir: Path
+    output_images_dir: Path            # <output_dir>/images
+    output_masks_dir: Path             # <output_dir>/masks
+    output_viz_dir: Path               # <output_dir>/visualizations
+
+    # 03 outputs (script 3)
+    volume_nifti: Path                 # <output_dir>/volume.nii.gz
+    segmentation_nifti: Path           # <output_dir>/segmentation.nii.gz
+
+    # 04 input + outputs (script 4)
+    cine_stack: Path                   # <output_dir>/Patient-<id>-LVSA-stack.nii.gz
+    output_scar_nifti: Path            # <output_dir>/scar_registered_apex_aware.nii.gz
+    registration_viz_png: Path         # <output_dir>/registration_apex_aware.png
+
+    # 05 mesh artefacts (script 5).
+    # output_mesh_dir lives under mesh_root (runner config), but the
+    # *per-subject* mesh layout is still subject data, so it belongs here.
+    output_mesh_dir: Path              # <mesh_root>/<patient_id>/<mesh_subdir>/
+    torso_mesh_base: Path              # <output_mesh_dir>/torso_tet  (CARP basename)
+    lv_myo_mesh_base: Path             # <output_mesh_dir>/LV_myo     (CARP basename)
+    lv_myo_scar_elem: Path             # <output_mesh_dir>/LV_myo_scar.elem
+    torso_scar_elem: Path              # <output_mesh_dir>/torso_scar.elem
+
+
+# --------------------------------------------------------------------- #
+# Subject                                                                #
+# --------------------------------------------------------------------- #
 @dataclass(frozen=True)
 class Subject:
+    """Constructor inputs + derived ``paths`` bundle.
+
+    Required (per-subject):
+        patient_id
+        data_root
+        config_file        path to the config.yaml that built this subject
+
+    Required (runner / system config, kept here transitionally):
+        mesh_root
+        carp_install_dir
+
+    Layout overrides default to the names the project ships with;
+    override per-subject (via config.yaml) when the on-disk layout
+    diverges, e.g. ``cvi42wsx_dirname: CMR workspace 2021`` or
+    ``dicom_dirname: SUBJECT_CMR``.
+    """
+
+    # Required
     patient_id: str
     data_root: Path
-    mesh_root: Path
-    carp_install_dir: Path
+    config_file: Path                  # provenance: which config.yaml built this
+    mesh_root: Path                    # runner config (transitional)
+    carp_install_dir: Path             # runner config (transitional)
 
+    # Layout overrides -- subject data side
     cvi42wsx_dirname: str = "cvi42wsx"
     dicom_dirname: str = "dicom"
     pickle_dirname: str = "SAX_data_AA"
     output_dirname: str = "output_nearest"
-    mesh_name: str = "torso_tet"
-    scar_nifti_name: str = "scar_registered_apex_aware.nii.gz"
+    config_dirname: str = "config"     # at data_root level
 
-    @property
-    def subject_dir(self) -> Path:
-        return self.data_root / self.patient_id
+    # Layout overrides -- mesh side
+    mesh_subdir: str = "mesh"          # under <mesh_root>/<patient_id>/
+    torso_mesh_name: str = "torso_tet"
+    lv_myo_name: str = "LV_myo"
 
-    @property
-    def cvi42wsx_dir(self) -> Path:
-        return self.subject_dir / self.cvi42wsx_dirname
+    # Filename templates
+    cine_stack_template: str = "Patient-{patient_id}-LVSA-stack.nii.gz"
+    volume_nifti_name: str = "volume.nii.gz"
+    segmentation_nifti_name: str = "segmentation.nii.gz"
+    scar_registered_name: str = "scar_registered_apex_aware.nii.gz"
+    registration_viz_name: str = "registration_apex_aware.png"
 
-    @property
-    def dicom_dir(self) -> Path:
-        return self.subject_dir / self.dicom_dirname
+    # Computed in __post_init__
+    paths: SubjectPaths = field(init=False, repr=False, compare=False)
 
-    @property
-    def pickle_dir(self) -> Path:
-        return self.subject_dir / self.pickle_dirname
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "paths", self._build_paths())
 
-    @property
-    def output_dir(self) -> Path:
-        return self.subject_dir / self.output_dirname
+    def _build_paths(self) -> SubjectPaths:
+        subject_dir = self.data_root / self.patient_id
+        output_dir = subject_dir / self.output_dirname
+        mesh_dir = self.mesh_root / self.patient_id / self.mesh_subdir
+        cine_stack_name = self.cine_stack_template.format(patient_id=self.patient_id)
 
-    @property
-    def images_dir(self) -> Path:
-        return self.output_dir / "images"
+        return SubjectPaths(
+            patient_id=self.patient_id,
+            root=self.data_root,
+            subject_dir=subject_dir,
+            config_file=self.config_file,
+            config_dir=self.data_root / self.config_dirname,
+            dicom_dir=subject_dir / self.dicom_dirname,
+            contours_dir=subject_dir / self.cvi42wsx_dirname,
+            pickle_dir=subject_dir / self.pickle_dirname,
+            output_dir=output_dir,
+            output_images_dir=output_dir / "images",
+            output_masks_dir=output_dir / "masks",
+            output_viz_dir=output_dir / "visualizations",
+            volume_nifti=output_dir / self.volume_nifti_name,
+            segmentation_nifti=output_dir / self.segmentation_nifti_name,
+            cine_stack=output_dir / cine_stack_name,
+            output_scar_nifti=output_dir / self.scar_registered_name,
+            registration_viz_png=output_dir / self.registration_viz_name,
+            output_mesh_dir=mesh_dir,
+            torso_mesh_base=mesh_dir / self.torso_mesh_name,
+            lv_myo_mesh_base=mesh_dir / self.lv_myo_name,
+            lv_myo_scar_elem=mesh_dir / f"{self.lv_myo_name}_scar.elem",
+            torso_scar_elem=mesh_dir / f"{self.torso_mesh_name}_scar.elem",
+        )
 
-    @property
-    def masks_dir(self) -> Path:
-        return self.output_dir / "masks"
-
-    @property
-    def viz_dir(self) -> Path:
-        return self.output_dir / "visualizations"
-
-    @property
-    def scar_nifti(self) -> Path:
-        return self.output_dir / self.scar_nifti_name
-
-    @property
-    def mesh_dir(self) -> Path:
-        return self.mesh_root / self.patient_id / "mesh"
-
+    # System-config accessor.  Lives on Subject (not SubjectPaths) so it's
+    # easy to spot and delete when CarpRunner / MeshtoolWrapper take over.
     @property
     def meshtool_bin(self) -> Path:
         return self.carp_install_dir / "meshtool" / "meshtool"
 
 
+# --------------------------------------------------------------------- #
+# Detection params                                                       #
+# --------------------------------------------------------------------- #
 @dataclass(frozen=True)
 class DetectionParams:
-    method: str = "nsd"            # "nsd" | "fwhm"
+    method: str = "nsd"                # "nsd" | "fwhm"
     n_sd: float = 3.0
     min_scar_size: int = 5
     fallback_method: str = "nearest"
+
+
+# --------------------------------------------------------------------- #
+# Helpers (module-level so Subject stays pure)                           #
+# --------------------------------------------------------------------- #
+_DATA_DIRS_TO_CREATE = (
+    "contours_dir", "dicom_dir", "pickle_dir",
+    "output_dir", "output_images_dir", "output_masks_dir", "output_viz_dir",
+)
+
+
+def create_workspace(subj: Subject, include_mesh: bool = False) -> None:
+    """Create the per-subject directory tree under ``data_root/<patient_id>/``.
+
+    Idempotent. Does not touch ``mesh_root`` or ``carp_install_dir`` unless
+    ``include_mesh=True`` (off by default since meshes usually pre-exist).
+    """
+    p = subj.paths
+    for name in _DATA_DIRS_TO_CREATE:
+        getattr(p, name).mkdir(parents=True, exist_ok=True)
+    if include_mesh:
+        p.output_mesh_dir.mkdir(parents=True, exist_ok=True)
+
+
+def to_json(subj: Subject, filepath: Path | None = None) -> str:
+    """Serialise the subject manifest as JSON.
+
+    Returns the JSON string. If ``filepath`` is given, also writes it.
+    """
+    payload = {
+        "patient_id": subj.patient_id,
+        "data_root": str(subj.data_root),
+        "config_file": str(subj.config_file),
+        "mesh_root": str(subj.mesh_root),
+        "carp_install_dir": str(subj.carp_install_dir),
+        "paths": {
+            k: str(v) if isinstance(v, Path) else v
+            for k, v in asdict(subj.paths).items()
+        },
+    }
+    blob = json.dumps(payload, indent=4)
+    if filepath is not None:
+        Path(filepath).write_text(blob)
+    return blob

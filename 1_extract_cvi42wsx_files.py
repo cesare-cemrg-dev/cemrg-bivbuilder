@@ -87,8 +87,10 @@ def parseFile(xml_name, output_dir):
 ############################ extract files and save in pickle###
 
 def main(subj):
-    cvi42wsx_dir = subj.cvi42wsx_dir
-    pickle_root = subj.pickle_dir
+    cvi42wsx_dir = subj.paths.contours_dir
+    pickle_root = subj.paths.pickle_dir
+    print(f"Extracting contours from {cvi42wsx_dir} to {pickle_root}")
+    print(os.listdir(cvi42wsx_dir))
     pathdata = glob.glob(os.path.join(str(cvi42wsx_dir), '*.cvi42wsx'))
     for i, pathfile in enumerate(pathdata):
         print(i)
