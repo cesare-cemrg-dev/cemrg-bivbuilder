@@ -63,14 +63,32 @@ mesh_path        = str(_subj.paths.output_mesh_dir)
 CARP_INSTALL_DIR = str(_subj.carp_install_dir)
 meshtoolloc      = str(_subj.meshtool_bin)
 
+
+# TODO: replace with CarpRunner (pycermg_plan S3). For now, source the CARPentry
+# config.sh once and capture its env so meshtool finds libngbase.so etc. without
+# the user having to source it themselves.
+def _load_carp_env(carp_install_dir: str) -> dict:
+    import os
+    config_sh = os.path.join(carp_install_dir, "config.sh")
+    if not os.path.exists(config_sh):
+        print(f"WARNING: {config_sh} not found; meshtool will inherit current env.")
+        return os.environ.copy()
+    raw = subprocess.check_output(
+        ["bash", "-c", f"source {config_sh} >/dev/null 2>&1 && env -0"],
+        text=True,
+    )
+    return dict(line.split("=", 1) for line in raw.split("\0") if "=" in line)
+
+_carp_env = _load_carp_env(CARP_INSTALL_DIR)
+
 meshname   = 'LV_myo'
 
 # Extract LV_myo
-cmd = meshtoolloc 
+cmd = meshtoolloc
 cmd += f' extract mesh -msh={mesh_path}/torso_tet -tags=23 -submsh={mesh_path}/{meshname} -ifmt=carp_txt -ofmt=carp_txt'
 print(f'Extracting {meshname} mesh...')
 try:
-    subprocess.run(cmd, shell=True, check=True)
+    subprocess.run(cmd, shell=True, check=True, env=_carp_env)
     print(f'{meshname} mesh extracted successfully.')
 except subprocess.CalledProcessError as e:
     print(f'Error during mesh extraction: {e}')
@@ -436,7 +454,9 @@ def extract_endocardial_points(meshtoolloc, mesh_path, meshname, surf_name):
     cmd  = meshtoolloc
     cmd += f' extract surface -msh={mesh_path}/{meshname} -surf={mesh_path}/{surf_name}'
     cmd += f' -op=21:23 -ifmt=carp_txt -ofmt=carp_txt'
-    subprocess.run(cmd, shell=True, check=True)
+    # TODO: pass via CarpRunner once S3 lands. _carp_env is the module-level env
+    # sourced from <carp_install_dir>/config.sh at import time.
+    subprocess.run(cmd, shell=True, check=True, env=_carp_env)
     return np.loadtxt(f'{mesh_path}/{surf_name}.surfmesh.pts', skiprows=1) / 1000.0
 
 def icp_registration_tm_weighted(source_pts, target_pts,
@@ -850,17 +870,16 @@ in_scar_final = remove_trapped_myo_islands(
 )
 
 # --- Write outputs ---
-def write_elem_with_scar(elems, scar_mask, mesh_path, meshname, scar_tag=2):
+def write_elem_with_scar(elems, scar_mask, outpath, scar_tag=2):
     new_elems = elems.copy()
     new_elems[scar_mask, -1] = str(scar_tag)
-    outpath = f'{mesh_path}/{meshname}_scar.elem'
     with open(outpath, 'w') as f:
         f.write(f'{len(new_elems)}\n')
         for row in new_elems:
             f.write(' '.join(row) + '\n')
     print(f'  Saved: {outpath}')
 
-write_elem_with_scar(msh_elems, in_scar_final, mesh_path, meshname, scar_tag=SCAR_TAG)
+write_elem_with_scar(msh_elems, in_scar_final, _subj.paths.lv_myo_scar_elem, scar_tag=SCAR_TAG)
 
 print(f'\nSummary:')
 print(f'  eidx length:        {len(eidx)}')
@@ -874,11 +893,11 @@ for submesh_idx, torso_idx in enumerate(eidx):
     if in_scar_final[submesh_idx]:
         torso_elems[torso_idx, -1] = str(SCAR_TAG)
 
-with open(f'{mesh_path}/torso_scar.elem', 'w') as f:
+with open(_subj.paths.torso_scar_elem, 'w') as f:
     f.write(f'{len(torso_elems)}\n')
     for row in torso_elems:
         f.write(' '.join(row) + '\n')
-print(f'  Saved: {mesh_path}/torso_scar.elem')
+print(f'  Saved: {_subj.paths.torso_scar_elem}')
 
 #---------------------------------------------------------#
 # 9. Clinical Validation: Mesh Volume vs. Clinical 5SD    #

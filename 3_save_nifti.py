@@ -9,6 +9,7 @@ Saves contour image and masks (.png) as nifti files
 import glob
 import SimpleITK as sitk
 from typing import List
+from pathlib import Path
 
 from config import build_arg_parser, subject_from_args
 
@@ -74,12 +75,15 @@ def save_subject_nifti(subj, png_type: str, reorder: List[int] = [], save_as_ser
 
     path_to_png = str(subj.paths.output_images_dir) if png_type == 'volume' else str(subj.paths.output_masks_dir)
     if save_as_series:
-        pngs = []
+        pngs: List[Path] = []
         for f in glob.glob(path_to_png + '/*.png'):
-            pngs.append(f)
-        print('Default order:', pngs)
+            pngs.append(Path(f))
+        print(f'Default order: {path_to_png}')
+        for ix, png in enumerate(pngs):
+            print(f'\t[{ix+1}.] {png.name}')
+        
         if reorder:
-            pngs_reordered = []
+            pngs_reordered:List[Path] = []
             # pngs = [pngs[i-1] for i in reorder]
             for i in reorder:
                 if i < 10:
@@ -87,7 +91,7 @@ def save_subject_nifti(subj, png_type: str, reorder: List[int] = [], save_as_ser
                 else:
                     to_check = 'img00' + str(i)
                 for png in pngs:
-                    if to_check in png:
+                    if to_check in png.name:
                         pngs_reordered.append(png)
         reader = sitk.ImageSeriesReader()
         reader.SetFileNames(pngs_reordered)

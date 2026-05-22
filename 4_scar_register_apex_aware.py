@@ -65,6 +65,26 @@ def main(subj):
     # Load data #
     #-----------#
     print("\nLoading data...")
+
+    required = {
+        "cine stack": subj.paths.cine_stack,
+        "LGE volume":  subj.paths.volume_nifti,
+        "scar segmentation": subj.paths.segmentation_nifti,
+    }
+    missing = [(label, p) for label, p in required.items() if not p.exists()]
+    if missing:
+        lines = ["Required inputs for script 4 are missing:"]
+        for label, p in missing:
+            lines.append(f"  - {label}: {p}")
+        lines.append("")
+        lines.append("Notes:")
+        lines.append("  * The cine stack (Patient-<id>-LVSA-stack.nii.gz) is currently a")
+        lines.append("    manual pipeline step (see .claude/legacy_fixed.md S1.1). Place it")
+        lines.append("    at the path above, or override `cine_stack_template` in config.yaml")
+        lines.append("    to match the filename you have.")
+        lines.append("  * volume.nii.gz / segmentation.nii.gz come from script 3.")
+        raise FileNotFoundError("\n".join(lines))
+
     os.chdir(subj.paths.output_dir)
 
     cine_nii = nib.load(subj.paths.cine_stack)
@@ -454,8 +474,8 @@ def main(subj):
                 axes[i, 2].axis("off")
         
             plt.tight_layout()
-            plt.savefig("registration_apex_aware.png", dpi=150, bbox_inches="tight")
-            print("Saved: registration_apex_aware.png")
+            plt.savefig(subj.paths.registration_viz_png, dpi=150, bbox_inches="tight")
+            print(f"Saved: {subj.paths.registration_viz_png}")
             plt.show()
 
     #-------------------------------------------------------#
@@ -472,11 +492,10 @@ def main(subj):
     print(f"Total scar voxels: {total_voxels}")
     print(f"Scar volume: {scar_vol_ml:.2f} mL")
 
-    output_file = "scar_registered_apex_aware.nii.gz"
     out_nii = nib.Nifti1Image(target_scar, cine_nii.affine, cine_nii.header)
-    nib.save(out_nii, output_file)
+    nib.save(out_nii, subj.paths.output_scar_nifti)
 
-    print(f"Saved: {output_file}")
+    print(f"Saved: {subj.paths.output_scar_nifti}")
     print("\nCOMPLETE!")
 
 

@@ -12,10 +12,11 @@ Helpers ``create_workspace`` and ``to_json`` are module-level functions
 
 Constructor coupling note
 -------------------------
-``data_root`` is a true per-subject root.  ``mesh_root`` and
-``carp_install_dir`` are *system / runner* config; they're kept on
-``Subject`` for now so config.py and the existing scripts keep working,
-but they should move to a runner-config dataclass when the suite refactor
+``data_root`` is the per-subject root; meshes live under
+``<data_root>/<patient_id>/<mesh_subdir>/`` alongside every other
+per-subject artefact.  ``carp_install_dir`` is *system / runner* config;
+kept on ``Subject`` for now so the legacy scripts keep working, but it
+should move to a runner-config dataclass when the suite refactor
 (S2/S3 in ``.claude/pycermg_plan.html``) lands.  The one genuinely
 runner-side accessor (``meshtool_bin``) lives on ``Subject`` itself, not
 inside ``SubjectPaths`` -- that's the seam to delete when the runners
@@ -69,10 +70,8 @@ class SubjectPaths:
     output_scar_nifti: Path            # <output_dir>/scar_registered_apex_aware.nii.gz
     registration_viz_png: Path         # <output_dir>/registration_apex_aware.png
 
-    # 05 mesh artefacts (script 5).
-    # output_mesh_dir lives under mesh_root (runner config), but the
-    # *per-subject* mesh layout is still subject data, so it belongs here.
-    output_mesh_dir: Path              # <mesh_root>/<patient_id>/<mesh_subdir>/
+    # 05 mesh artefacts (script 5) -- collocated under subject_dir
+    output_mesh_dir: Path              # <subject_dir>/<mesh_subdir>/
     torso_mesh_base: Path              # <output_mesh_dir>/torso_tet  (CARP basename)
     lv_myo_mesh_base: Path             # <output_mesh_dir>/LV_myo     (CARP basename)
     lv_myo_scar_elem: Path             # <output_mesh_dir>/LV_myo_scar.elem
@@ -92,7 +91,6 @@ class Subject:
         config_file        path to the config.yaml that built this subject
 
     Required (runner / system config, kept here transitionally):
-        mesh_root
         carp_install_dir
 
     Layout overrides default to the names the project ships with;
@@ -105,7 +103,6 @@ class Subject:
     patient_id: str
     data_root: Path
     config_file: Path                  # provenance: which config.yaml built this
-    mesh_root: Path                    # runner config (transitional)
     carp_install_dir: Path             # runner config (transitional)
 
     # Layout overrides -- subject data side
@@ -115,8 +112,8 @@ class Subject:
     output_dirname: str = "output_nearest"
     config_dirname: str = "config"     # at data_root level
 
-    # Layout overrides -- mesh side
-    mesh_subdir: str = "mesh"          # under <mesh_root>/<patient_id>/
+    # Layout overrides -- mesh side (collocated under subject_dir)
+    mesh_subdir: str = "mesh"          # <subject_dir>/<mesh_subdir>/
     torso_mesh_name: str = "torso_tet"
     lv_myo_name: str = "LV_myo"
 
@@ -136,7 +133,7 @@ class Subject:
     def _build_paths(self) -> SubjectPaths:
         subject_dir = self.data_root / self.patient_id
         output_dir = subject_dir / self.output_dirname
-        mesh_dir = self.mesh_root / self.patient_id / self.mesh_subdir
+        mesh_dir = subject_dir / self.mesh_subdir
         cine_stack_name = self.cine_stack_template.format(patient_id=self.patient_id)
 
         return SubjectPaths(
@@ -194,8 +191,8 @@ _DATA_DIRS_TO_CREATE = (
 def create_workspace(subj: Subject, include_mesh: bool = False) -> None:
     """Create the per-subject directory tree under ``data_root/<patient_id>/``.
 
-    Idempotent. Does not touch ``mesh_root`` or ``carp_install_dir`` unless
-    ``include_mesh=True`` (off by default since meshes usually pre-exist).
+    Idempotent. Skips ``output_mesh_dir`` unless ``include_mesh=True``
+    (off by default since meshes usually pre-exist).
     """
     p = subj.paths
     for name in _DATA_DIRS_TO_CREATE:
@@ -213,7 +210,6 @@ def to_json(subj: Subject, filepath: Path | None = None) -> str:
         "patient_id": subj.patient_id,
         "data_root": str(subj.data_root),
         "config_file": str(subj.config_file),
-        "mesh_root": str(subj.mesh_root),
         "carp_install_dir": str(subj.carp_install_dir),
         "paths": {
             k: str(v) if isinstance(v, Path) else v

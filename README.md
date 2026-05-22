@@ -48,8 +48,7 @@ Required fields:
 | Field | Meaning |
 |---|---|
 | `patient_id` | e.g. `p5`; used as the subject subdirectory name |
-| `data_root` | parent of `<patient_id>/{cvi42wsx,dicom,output_nearest}` |
-| `mesh_root` | parent of `<patient_id>/mesh/torso_tet.*` |
+| `data_root` | parent of `<patient_id>/{cvi42wsx,dicom,output_nearest,mesh}` |
 | `carp_install_dir` | directory containing `meshtool/meshtool` |
 | `detection.*` | thresholding method, `n_sd`, `min_scar_size`, fallback |
 
@@ -61,7 +60,6 @@ Required fields:
 python 0_setup_project.py \
   --patient-id p7 \
   --data-root ./data \
-  --mesh-root ./data/mesh \
   --carp-install-dir /opt/CARPentry_ICL_latest \
   --non-interactive --force
 ```
@@ -78,7 +76,6 @@ Without `--non-interactive` it prompts for each field, using
 class Subject:
     patient_id: str
     data_root: Path
-    mesh_root: Path
     carp_install_dir: Path
     # ... layout overrides + derived path properties
 ```

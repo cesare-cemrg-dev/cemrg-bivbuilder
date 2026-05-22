@@ -56,9 +56,7 @@ def build_parser() -> argparse.ArgumentParser:
     # Subject fields
     p.add_argument("-p", "--patient-id", default=None)
     p.add_argument("--data-root", default=None,
-                   help="Directory containing <patient_id>/cvi42wsx etc.")
-    p.add_argument("--mesh-root", default=None,
-                   help="Directory containing <patient_id>/mesh/torso_tet.*.")
+                   help="Directory containing <patient_id>/{cvi42wsx,mesh,...}.")
     p.add_argument("--carp-install-dir", default=None,
                    help="CARPentry install dir (must contain meshtool/meshtool).")
 
@@ -97,8 +95,7 @@ def main(argv=None) -> int:
         args.patient_id, cfg.get("patient_id"), interactive, "patient_id")
     cfg["data_root"] = _resolve(
         args.data_root, cfg.get("data_root"), interactive, "data_root")
-    cfg["mesh_root"] = _resolve(
-        args.mesh_root, cfg.get("mesh_root"), interactive, "mesh_root")
+    cfg.pop("mesh_root", None)  # legacy field; mesh now collocated under subject_dir
     cfg["carp_install_dir"] = _resolve(
         args.carp_install_dir, cfg.get("carp_install_dir"),
         interactive, "carp_install_dir")

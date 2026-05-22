@@ -3,7 +3,6 @@
 
 patient_id: p5
 data_root: ./data
-mesh_root: ./data/mesh
 carp_install_dir: /opt/CARPentry_ICL_latest
 
 # Optional layout overrides (defaults shown). Set these when your on-disk
@@ -16,7 +15,7 @@ carp_install_dir: /opt/CARPentry_ICL_latest
 # output_dirname: output_nearest
 # config_dirname: config              # at data_root level (labels.yaml home)
 #
-# Mesh-side layout (under <mesh_root>/<patient_id>/):
+# Mesh-side layout (collocated under <data_root>/<patient_id>/):
 # mesh_subdir: mesh
 # torso_mesh_name: torso_tet
 # lv_myo_name: LV_myo

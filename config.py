@@ -60,7 +60,6 @@ def load_subject(patient_id: str | None = None,
     config_file = _config_path(config_path).resolve()
     base_dir = config_file.parent
     data_root = (base_dir / cfg["data_root"]).resolve()
-    mesh_root = (base_dir / cfg["mesh_root"]).resolve()
     carp = Path(cfg["carp_install_dir"]).expanduser().resolve()
 
     overrides = {k: cfg[k] for k in _SUBJECT_LAYOUT_KEYS if k in cfg}
@@ -68,7 +67,6 @@ def load_subject(patient_id: str | None = None,
         patient_id=pid,
         data_root=data_root,
         config_file=config_file,
-        mesh_root=mesh_root,
         carp_install_dir=carp,
         **overrides,
     )
