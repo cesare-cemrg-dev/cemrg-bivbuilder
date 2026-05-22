@@ -12,7 +12,10 @@ specific machine.
 
 - Python 3.10+
 - `pip install -r requirements.txt`
-- External `meshtool` binary from a CARPentry install (script 5 only)
+- External `meshtool` binary from a CARPentry install (script 5 only).
+  The script sources `<carp_install_dir>/config.sh` automatically so
+  `libngbase.so` and friends are on the runtime linker path — no need
+  to source it in your shell first.
 
 ## Quick start
 
@@ -21,16 +24,25 @@ specific machine.
 python 0_setup_project.py
 
 # 2. Drop your inputs under <data_root>/<patient_id>/
-#    cvi42wsx/    -> *.cvi42wsx workspace exports
-#    dicom/       -> LGE DICOM series
+#    cvi42wsx/                          -> *.cvi42wsx workspace exports
+#    dicom/                             -> LGE DICOM series
+#    output_nearest/Patient-<id>-LVSA-stack.nii.gz   -> cine LVSA stack (script 4)
+#    mesh/torso_tet.{pts,elem,lon}      -> CARPentry tet mesh (script 5)
+#
+# Directory names above are defaults; override per-subject in config.yaml
+# (e.g. `cvi42wsx_dirname: CMR_workspace_2021`).
 
-# 3. Run the pipeline. Each script accepts --help.
-python 1_extract_cvi42wsx_files.py
-python 2_scar_detection_with_fallback.py
-python 3_save_nifti.py
-python 4_scar_register_apex_aware.py
-python 5_scar_to_mesh.py
+# 3. Run the pipeline. -c/--config is required.
+python 1_extract_cvi42wsx_files.py     -c config.yaml
+python 2_scar_detection_with_fallback.py -c config.yaml
+python 3_save_nifti.py                 -c config.yaml
+python 4_scar_register_apex_aware.py   -c config.yaml
+python 5_scar_to_mesh.py               -c config.yaml
 ```
+
+The cine LVSA stack and the torso tet mesh are currently external
+inputs — see `.claude/legacy_fixed.md` §1.1 and §1.3 for the missing
+pipeline steps.
 
 ## Configuration
 
@@ -69,21 +81,28 @@ Without `--non-interactive` it prompts for each field, using
 
 ## Subject contract
 
-`subject.py` defines the data contract every script reads:
+`subject.py` defines the data contract every script reads. Two frozen
+dataclasses: `Subject` (constructor inputs) and `SubjectPaths` (every
+per-subject file path), exposed as `subj.paths`.
 
 ```python
 @dataclass(frozen=True)
 class Subject:
     patient_id: str
     data_root: Path
+    config_file: Path
     carp_install_dir: Path
-    # ... layout overrides + derived path properties
+    # ... layout overrides; paths computed in __post_init__
 ```
 
-Derived properties (`cvi42wsx_dir`, `pickle_dir`, `images_dir`,
-`masks_dir`, `viz_dir`, `scar_nifti`, `mesh_dir`, `meshtool_bin`, ...)
-are the single source of truth for file locations. Scripts never build
-paths by string concatenation against globals.
+Read paths via `subj.paths.<field>`: `contours_dir`, `dicom_dir`,
+`pickle_dir`, `output_dir`, `output_images_dir`, `output_masks_dir`,
+`output_viz_dir`, `volume_nifti`, `segmentation_nifti`, `cine_stack`,
+`output_scar_nifti`, `registration_viz_png`, `output_mesh_dir`,
+`torso_mesh_base`, `lv_myo_mesh_base`, `lv_myo_scar_elem`,
+`torso_scar_elem`. `subj.meshtool_bin` lives on `Subject` itself
+(transitional, will move to a runner). Scripts never build paths by
+string concatenation against globals.
 
 ## Pipeline reference
 
@@ -93,7 +112,7 @@ paths by string concatenation against globals.
 | 2 | `2_scar_detection_with_fallback.py` | LGE DICOMs + pickles | `output_nearest/{images,masks,visualizations}/` |
 | 3 | `3_save_nifti.py` | PNG stacks | `output_nearest/{volume,segmentation}.nii.gz` |
 | 4 | `4_scar_register_apex_aware.py` | cine + LGE NIfTIs | `output_nearest/scar_registered_apex_aware.nii.gz` |
-| 5 | `5_scar_to_mesh.py` | scar NIfTI + CARPentry tet mesh | `<mesh>/torso_scar.elem`, validation outputs |
+| 5 | `5_scar_to_mesh.py` | scar NIfTI + torso tet mesh | `<subject>/mesh/{LV_myo,torso}_scar.elem` |
 
 See `CLAUDE.md` for domain terminology (FWHM, n-SD, transmural
 coordinate, apex-aware registration) and known gotchas.
@@ -103,13 +122,13 @@ coordinate, apex-aware registration) and known gotchas.
 Run a different patient without editing `config.yaml`:
 
 ```bash
-python 1_extract_cvi42wsx_files.py -p p9
+python 1_extract_cvi42wsx_files.py -c config.yaml -p p9
 ```
 
 Override detection thresholding:
 
 ```bash
-python 2_scar_detection_with_fallback.py --method fwhm --n-sd 4 --min-scar-size 10
+python 2_scar_detection_with_fallback.py -c config.yaml --method fwhm --n-sd 4 --min-scar-size 10
 ```
 
 Point at a non-default config:
@@ -117,7 +136,16 @@ Point at a non-default config:
 ```bash
 python 4_scar_register_apex_aware.py -c configs/p9.yaml
 # or
-SCAR_CONFIG=configs/p9.yaml python 4_scar_register_apex_aware.py
+SCAR_CONFIG=configs/p9.yaml python 4_scar_register_apex_aware.py -c configs/p9.yaml
+```
+
+Inspect the tagged mesh as VTK (manual step, not yet wired):
+
+```bash
+cd data/<patient_id>/mesh
+cp LV_myo.pts LV_myo_scar.pts        # meshtool convert needs .pts alongside .elem
+meshtool convert -imsh=LV_myo_scar -ifmt=carp_txt -ofmt=vtk \
+                 -omsh=LV_myo_scar -scale=0.001
 ```
 
 ## Layout
