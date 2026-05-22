@@ -27,6 +27,11 @@ carp_install_dir: /opt/CARPentry_ICL_latest
 # scar_registered_name: scar_registered_apex_aware.nii.gz
 # registration_viz_name: registration_apex_aware.png
 
+# Per-subject slice order for assembling the PNG stack into a NIfTI series
+# (script 3). 1-based indices, anatomical apex->base. Required: script 3
+# fails loudly if absent and --reorder-stack is not passed on the CLI.
+# reorder_stack: [2, 9, 3, 10, 4, 11, 5, 12]
+
 detection:
   method: nsd            # "nsd" or "fwhm"
   n_sd: 3

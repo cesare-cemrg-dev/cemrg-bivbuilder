@@ -106,12 +106,10 @@ def save_subject_nifti(subj, png_type: str, reorder: List[int] = [], save_as_ser
 
 
 
-def main(subj):
+def main(subj, order):
     save_as_series = True
-    order = [2, 9, 3, 10, 4, 11, 5, 12]
-
-    save_subject_nifti(subj, 'volume', order, save_as_series)
-    save_subject_nifti(subj, 'segmentation', order, save_as_series)
+    save_subject_nifti(subj, 'volume', list(order), save_as_series)
+    save_subject_nifti(subj, 'segmentation', list(order), save_as_series)
     print('Nifti files saved successfully!')
 
 
@@ -119,4 +117,21 @@ if __name__ == '__main__':
     parser = build_arg_parser(
         "Convert PNG image/mask stacks to NIfTI series."
     )
-    main(subject_from_args(parser.parse_args()))
+    parser.add_argument(
+        "--reorder-stack",
+        nargs="+",
+        type=int,
+        default=None,
+        help="1-based slice order for assembling the PNG stack into a "
+             "NIfTI series. Overrides reorder_stack from config.yaml.",
+    )
+    args = parser.parse_args()
+    subj = subject_from_args(args)
+    order = args.reorder_stack if args.reorder_stack else subj.reorder_stack
+    if not order:
+        raise ValueError(
+            "reorder_stack is not set in config.yaml and --reorder-stack "
+            "was not passed. Script 3 needs an explicit slice order; see "
+            ".claude/legacy_fixed.md S3.3 for context."
+        )
+    main(subj, order)

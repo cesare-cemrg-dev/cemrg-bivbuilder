@@ -31,6 +31,23 @@ _SUBJECT_LAYOUT_KEYS = (
     "scar_registered_name",
     "registration_viz_name",
 )
+# Fields that need shape/value validation, not just blind copy.
+_SUBJECT_VALIDATED_KEYS = ("reorder_stack",)
+
+
+def _validate_reorder_stack(raw) -> tuple[int, ...]:
+    """1-based, non-empty, unique, positive ints. Raises ValueError otherwise."""
+    if not isinstance(raw, list) or not raw:
+        raise ValueError(
+            f"reorder_stack must be a non-empty list of positive ints, got: {raw!r}"
+        )
+    if not all(isinstance(x, int) and x > 0 for x in raw):
+        raise ValueError(
+            f"reorder_stack entries must be positive ints (1-based), got: {raw!r}"
+        )
+    if len(set(raw)) != len(raw):
+        raise ValueError(f"reorder_stack has duplicate entries: {raw!r}")
+    return tuple(raw)
 
 
 def _config_path(override: Path | None = None) -> Path:
@@ -63,6 +80,8 @@ def load_subject(patient_id: str | None = None,
     carp = Path(cfg["carp_install_dir"]).expanduser().resolve()
 
     overrides = {k: cfg[k] for k in _SUBJECT_LAYOUT_KEYS if k in cfg}
+    if "reorder_stack" in cfg and cfg["reorder_stack"] is not None:
+        overrides["reorder_stack"] = _validate_reorder_stack(cfg["reorder_stack"])
     return Subject(
         patient_id=pid,
         data_root=data_root,

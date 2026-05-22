@@ -124,6 +124,9 @@ class Subject:
     scar_registered_name: str = "scar_registered_apex_aware.nii.gz"
     registration_viz_name: str = "registration_apex_aware.png"
 
+    # Per-subject knobs
+    reorder_stack: tuple[int, ...] | None = None  # 1-based PNG slice order
+
     # Computed in __post_init__
     paths: SubjectPaths = field(init=False, repr=False, compare=False)
 
