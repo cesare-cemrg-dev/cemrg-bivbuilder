@@ -15,7 +15,6 @@ Examples:
 import logging
 import argparse
 import shutil
-import sys
 from pathlib import Path
 
 import yaml
@@ -62,8 +61,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("-p", "--patient-id", default=None)
     p.add_argument("--data-root", default=None,
                    help="Directory containing <patient_id>/{cvi42wsx,mesh,...}.")
+    p.add_argument("--meshtool-dir", default=None,
+                   help="Directory holding a standalone meshtool binary "
+                        "(script 5; the default meshtool source).")
     p.add_argument("--carp-install-dir", default=None,
-                   help="CARPentry install dir (must contain meshtool/meshtool).")
+                   help="CARPentry install dir (must contain config.sh). "
+                        "Optional override of --meshtool-dir for a "
+                        "CARP-bundled meshtool.")
 
     # Detection knobs
     p.add_argument("--method", choices=("nsd", "fwhm"), default=None)
@@ -79,12 +83,11 @@ def main(argv=None) -> int:
     interactive = not args.non_interactive
 
     if not args.template.exists():
-        logger.info(f"Template not found: {args.template}", file=sys.stderr)
+        logger.error(f"Template not found: {args.template}")
         return 1
 
     if args.output.exists() and not args.force:
-        logger.info(f"{args.output} already exists. Re-run with --force to overwrite.",
-              file=sys.stderr)
+        logger.error(f"{args.output} already exists. Re-run with --force to overwrite.")
         return 1
 
     # Load template as the default scaffold.
@@ -101,9 +104,25 @@ def main(argv=None) -> int:
     cfg["data_root"] = _resolve(
         args.data_root, cfg.get("data_root"), interactive, "data_root")
     cfg.pop("mesh_root", None)  # legacy field; mesh now collocated under subject_dir
-    cfg["carp_install_dir"] = _resolve(
-        args.carp_install_dir, cfg.get("carp_install_dir"),
-        interactive, "carp_install_dir")
+
+    # meshtool location (script 5). meshtool_dir is the default source;
+    # carp_install_dir is the optional override. Only write keys that are set;
+    # script 5 fails loudly if neither ends up configured.
+    meshtool_dir = _resolve(
+        args.meshtool_dir, cfg.get("meshtool_dir"), interactive, "meshtool_dir")
+    carp_install_dir = _resolve(
+        args.carp_install_dir, cfg.get("carp_install_dir"), interactive,
+        "carp_install_dir (optional override; blank to skip)")
+    for key, value in (("meshtool_dir", meshtool_dir),
+                       ("carp_install_dir", carp_install_dir)):
+        if value:
+            cfg[key] = value
+        else:
+            cfg.pop(key, None)
+    if not meshtool_dir and not carp_install_dir:
+        logger.warning(
+            "Neither meshtool_dir nor carp_install_dir set; script 5 will "
+            "fail until one is configured.")
 
     det = cfg["detection"]
     det["method"] = _resolve(
@@ -122,7 +141,7 @@ def main(argv=None) -> int:
         det["n_sd"] = float(det["n_sd"])
         det["min_scar_size"] = int(det["min_scar_size"])
     except (TypeError, ValueError) as e:
-        logger.info(f"Invalid numeric value in detection params: {e}", file=sys.stderr)
+        logger.error(f"Invalid numeric value in detection params: {e}")
         return 1
 
     with args.output.open("w") as f:

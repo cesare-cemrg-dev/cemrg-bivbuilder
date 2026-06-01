@@ -3,7 +3,18 @@
 
 patient_id: p5
 data_root: ./data
-carp_install_dir: /opt/CARPentry_ICL_latest
+
+# meshtool location (script 5 only). Provide ONE of the following; script 5
+# fails loudly if neither is set.
+#   meshtool_dir     directory holding a standalone `meshtool` binary. Use this
+#                    when you have meshtool locally and its shared libraries
+#                    already resolve. This is the expected default.
+#   carp_install_dir a CARPentry install (must contain config.sh). Overrides
+#                    meshtool_dir when both are set. Required for a CARP-bundled
+#                    meshtool, whose libs (libngbase.so, ...) come from the
+#                    sourced CARPentry environment.
+meshtool_dir: /opt/meshtool/bin
+# carp_install_dir: /opt/CARPentry_ICL_latest
 
 # Optional layout overrides (defaults shown). Set these when your on-disk
 # directory names diverge from the defaults -- common case for legacy data.

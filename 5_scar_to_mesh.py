@@ -30,7 +30,7 @@ The fix decouples two independent error sources using parameterised mapping:
 ## Imports
 import os
 import logging
-import subprocess
+from pathlib import Path
 import numpy as np
 import pandas as pd
 import SimpleITK as sitk
@@ -41,6 +41,7 @@ from mpl_toolkits.mplot3d import Axes3D
 from sklearn.neighbors import NearestNeighbors
 
 from pycemrg_model_creation.tools import MeshtoolWrapper
+from pycemrg.system import CommandRunner, CarpRunner
 from pycemrg.core.logs import setup_logging
 setup_logging()
 logger = logging.getLogger("ScarToMesh")
@@ -66,38 +67,77 @@ _subj = subject_from_args(_args)
 patient_id       = _subj.patient_id
 scar_seg_path    = str(_subj.paths.output_scar_nifti)
 mesh_path        = str(_subj.paths.output_mesh_dir)
-CARP_INSTALL_DIR = str(_subj.carp_install_dir)
-meshtoolloc      = str(_subj.meshtool_bin)
+mesh_dir         = _subj.paths.output_mesh_dir
 
 
-# TODO: replace with CarpRunner (pycermg_plan S3). For now, source the CARPentry
-# config.sh once and capture its env so meshtool finds libngbase.so etc. without
-# the user having to source it themselves.
-def _load_carp_env(carp_install_dir: str) -> dict:
-    import os
-    config_sh = os.path.join(carp_install_dir, "config.sh")
-    if not os.path.exists(config_sh):
-        logger.info(f"WARNING: {config_sh} not found; meshtool will inherit current env.")
-        return os.environ.copy()
-    raw = subprocess.check_output(
-        ["bash", "-c", f"source {config_sh} >/dev/null 2>&1 && env -0"],
-        text=True,
+def build_meshtool_wrapper(subj, logger) -> MeshtoolWrapper:
+    """Construct a MeshtoolWrapper from the subject's runner config.
+
+    The user-facing question is "do I have a local meshtool, or not": a local
+    ``meshtool_dir`` is the default source, and ``carp_install_dir`` (CARPentry)
+    overrides it when set. Precedence:
+
+    1. ``carp_install_dir`` set -> source ``config.sh`` via ``CarpRunner`` so
+       the CARPentry environment (PATH, LD_LIBRARY_PATH -> libngbase.so, ...)
+       is provided. Use this for a CARP-*bundled* meshtool, which needs that
+       environment to resolve its shared libraries.
+    2. ``meshtool_dir`` set -> use a plain ``CommandRunner``. ``MeshtoolWrapper``
+       invokes a bare ``meshtool``, so we prepend ``meshtool_dir`` to ``PATH``
+       for this process. This suits a standalone meshtool whose libraries
+       already resolve.
+    3. neither -> fail loudly.
+    """
+    if subj.carp_install_dir is not None:
+        config_sh = Path(subj.carp_install_dir) / "config.sh"
+        if not config_sh.exists():
+            raise FileNotFoundError(
+                f"carp_install_dir is set but {config_sh} was not found. "
+                f"Point carp_install_dir at a CARPentry install (it must "
+                f"contain config.sh), or use meshtool_dir instead."
+            )
+        logger.info(f"Using CARPentry meshtool; sourcing environment from {config_sh}")
+        carp = CarpRunner(
+            runner=CommandRunner(logger=logger),
+            carp_config_path=config_sh,
+            logger=logger,
+        )
+        return MeshtoolWrapper.from_carp_runner(carp)
+
+    if subj.meshtool_dir is not None:
+        meshtool_bin = subj.meshtool_bin  # <meshtool_dir>/meshtool
+        if not meshtool_bin.is_file():
+            raise FileNotFoundError(
+                f"meshtool_dir is set but no meshtool binary at {meshtool_bin}."
+            )
+        # MeshtoolWrapper calls a bare 'meshtool'; put meshtool_dir on PATH so
+        # it resolves to this binary for the rest of the process.
+        logger.info(f"Using local meshtool at {meshtool_bin}")
+        os.environ["PATH"] = (
+            f"{subj.meshtool_dir}{os.pathsep}{os.environ.get('PATH', '')}"
+        )
+        return MeshtoolWrapper(CommandRunner(logger=logger))
+
+    raise ValueError(
+        "No meshtool available: set 'meshtool_dir' (a local meshtool install) "
+        "or 'carp_install_dir' (a CARPentry install, which overrides it) in "
+        "config.yaml."
     )
-    return dict(line.split("=", 1) for line in raw.split("\0") if "=" in line)
 
-_carp_env = _load_carp_env(CARP_INSTALL_DIR)
 
-meshname   = 'LV_myo'
+mesh = build_meshtool_wrapper(_subj, logger)
 
-# Extract LV_myo
-cmd = meshtoolloc
-cmd += f' extract mesh -msh={mesh_path}/torso_tet -tags=23 -submsh={mesh_path}/{meshname} -ifmt=carp_txt -ofmt=carp_txt'
-logger.info(f'Extracting {meshname} mesh...')
+meshname = 'LV_myo'
+
+# Extract LV_myo (torso tag 23) as a carp_txt submesh.
 try:
-    subprocess.run(cmd, shell=True, check=True, env=_carp_env)
-    logger.info(f'{meshname} mesh extracted successfully.')
-except subprocess.CalledProcessError as e:
-    logger.info(f'Error during mesh extraction: {e}')
+    mesh.extract_mesh(
+        input_mesh_path=mesh_dir / 'torso_tet',
+        output_submesh_path=mesh_dir / meshname,
+        tags=[23],
+        ifmt='carp_txt',
+    )
+except Exception as e:
+    logger.error(f'Error during mesh extraction: {e}')
     exit(1)
 
 
@@ -456,14 +496,14 @@ def get_endocardial_surface(sitk_binary, erosion_radius=2):
     inner_shell.CopyInformation(sitk_binary)
     return inner_shell
 
-def extract_endocardial_points(meshtoolloc, mesh_path, meshname, surf_name):
-    cmd  = meshtoolloc
-    cmd += f' extract surface -msh={mesh_path}/{meshname} -surf={mesh_path}/{surf_name}'
-    cmd += f' -op=21:23 -ifmt=carp_txt -ofmt=carp_txt'
-    # TODO: pass via CarpRunner once S3 lands. _carp_env is the module-level env
-    # sourced from <carp_install_dir>/config.sh at import time.
-    subprocess.run(cmd, shell=True, check=True, env=_carp_env)
-    return np.loadtxt(f'{mesh_path}/{surf_name}.surfmesh.pts', skiprows=1) / 1000.0
+def extract_endocardial_points(mesh_wrapper, mesh_dir, meshname, surf_name):
+    mesh_wrapper.extract_surface(
+        input_mesh_path=mesh_dir / meshname,
+        output_surface_path=mesh_dir / surf_name,
+        ofmt='carp_txt',
+        op_tag_base='21:23',
+    )
+    return np.loadtxt(f'{mesh_dir}/{surf_name}.surfmesh.pts', skiprows=1) / 1000.0
 
 def icp_registration_tm_weighted(source_pts, target_pts,
                                    source_tm, target_tm,
@@ -504,7 +544,7 @@ def icp_registration_tm_weighted(source_pts, target_pts,
 
     return T, (T @ source_h.T).T[:, :3]
 
-msh_endo_pts = extract_endocardial_points(meshtoolloc, mesh_path, 'torso_tet', 'LV_endo')
+msh_endo_pts = extract_endocardial_points(mesh, mesh_dir, 'torso_tet', 'LV_endo')
 
 union_mask_binary = sitk.BinaryThreshold(union_mask, 1, 1, 1, 0)
 lge_endo_mask     = get_endocardial_surface(union_mask_binary, erosion_radius=2)
@@ -867,8 +907,8 @@ def remove_trapped_myo_islands(elems, elem_centroids, scar_mask, radius=2.0):
 from sklearn.neighbors import NearestNeighbors
 nbrs = NearestNeighbors(n_neighbors=2).fit(elem_centroids)
 dists, _ = nbrs.kneighbors(elem_centroids)                                                                                
-logger.info("Median nearest-neighbor dist:", np.median(dists[:,1]))
-logger.info("95th pct nearest-neighbor dist:", np.percentile(dists[:,1], 95))
+logger.info(f"Median nearest-neighbor dist: {np.median(dists[:,1])}")
+logger.info(f"95th pct nearest-neighbor dist: {np.percentile(dists[:,1], 95)}")
 
 # Execute the island scrubber
 in_scar_final = remove_trapped_myo_islands(

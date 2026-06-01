@@ -77,7 +77,16 @@ def load_subject(patient_id: str | None = None,
     config_file = _config_path(config_path).resolve()
     base_dir = config_file.parent
     data_root = (base_dir / cfg["data_root"]).resolve()
-    carp = Path(cfg["carp_install_dir"]).expanduser().resolve()
+
+    # Runner config is optional here; script 5 fails loudly if neither is set.
+    # carp_install_dir overrides meshtool_dir when both are present.
+    runner_cfg = {}
+    if cfg.get("meshtool_dir"):
+        runner_cfg["meshtool_dir"] = Path(cfg["meshtool_dir"]).expanduser().resolve()
+    if cfg.get("carp_install_dir"):
+        runner_cfg["carp_install_dir"] = (
+            Path(cfg["carp_install_dir"]).expanduser().resolve()
+        )
 
     overrides = {k: cfg[k] for k in _SUBJECT_LAYOUT_KEYS if k in cfg}
     if "reorder_stack" in cfg and cfg["reorder_stack"] is not None:
@@ -86,7 +95,7 @@ def load_subject(patient_id: str | None = None,
         patient_id=pid,
         data_root=data_root,
         config_file=config_file,
-        carp_install_dir=carp,
+        **runner_cfg,
         **overrides,
     )
 

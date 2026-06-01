@@ -51,7 +51,7 @@ def save_nifti(path_to_png: str,
         pngs = []
         for f in glob.glob(path_to_png + '/*.png'):
             pngs.append(f)
-        logger.info('Default order:', pngs)
+        logger.info(f'Default order: {pngs}')
         if reorder:
             pngs_reordered = []
             # pngs = [pngs[i-1] for i in reorder]

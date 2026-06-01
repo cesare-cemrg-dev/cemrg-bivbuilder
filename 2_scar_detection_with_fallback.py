@@ -418,7 +418,7 @@ def process_with_reference_fallback(
                 global_slice_idx += 1
                 
             except Exception as e:
-                logger.info(f"  ERROR: {dicom_file}: {e}")
+                logger.error(f"  {dicom_file}: {e}", exc_info=True)
                 global_slice_idx += 1
     
     # Calculate fallback statistics
@@ -428,8 +428,8 @@ def process_with_reference_fallback(
     logger.info(f"Slices needing fallback: {len(slice_info) - len(reference_database)}")
     
     if len(reference_database) == 0:
-        logger.info("\n ERROR: No slices have saReferenceMyoContour!")
-        logger.info("Cannot use fallback method. Consider using automatic detection for all slices.")
+        logger.error("No slices have saReferenceMyoContour!")
+        logger.error("Cannot use fallback method. Consider using automatic detection for all slices.")
         return None, None
     
     # Calculate average reference statistics
@@ -498,7 +498,7 @@ def process_with_reference_fallback(
                     # Use automatic detection
                     ref_mean, ref_std = auto_detect_reference(lge_image, myo_mask)
                     if ref_mean is None:
-                        logger.info(f"  ⊘ {filename} - automatic detection failed")
+                        logger.warning(f"  ⊘ {filename} - automatic detection failed")
                         continue
                     ref_pixels = int(0.4 * np.sum(myo_mask))
                     ref_source = 'auto (darkest 40%)'
@@ -590,9 +590,7 @@ def process_with_reference_fallback(
             all_results.append(result)
             
         except Exception as e:
-            logger.info(f"  ERROR: {filename}: {e}")
-            import traceback
-            traceback.print_exc()
+            logger.error(f"  {filename}: {e}", exc_info=True)
     
     # Print summary
     print_summary_with_fallback(stats_all, all_results, output_masks_dir)

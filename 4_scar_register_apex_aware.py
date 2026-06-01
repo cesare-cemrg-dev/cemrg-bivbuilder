@@ -24,7 +24,7 @@ try:
     HAS_SITK = True
 except ImportError:
     HAS_SITK = False
-    print("ERROR: SimpleITK required")
+    logger.error("SimpleITK required")
     exit(1)
 
 __author__  = "Shambhavi Malik"
@@ -58,18 +58,18 @@ CORRELATION_THRESHOLD = 0.4
 VISUALIZE = True
 
 def main(subj):
-    print("="*70)
-    print("APEX-AWARE SCAR REGISTRATION")
-    print("="*70)
-    print(f"Base method: {BASE_METHOD}")
-    print(f"Apex method: {APEX_METHOD} (conservative)")
-    print(f"Transform propagation: {USE_PROPAGATED_TRANSFORM}")
-    print("="*70)
+    logger.info("="*70)
+    logger.info("APEX-AWARE SCAR REGISTRATION")
+    logger.info("="*70)
+    logger.info(f"Base method: {BASE_METHOD}")
+    logger.info(f"Apex method: {APEX_METHOD} (conservative)")
+    logger.info(f"Transform propagation: {USE_PROPAGATED_TRANSFORM}")
+    logger.info("="*70)
 
     #-----------#
     # Load data #
     #-----------#
-    print("\nLoading data...")
+    logger.info("\nLoading data...")
 
     required = {
         "cine stack": subj.paths.cine_stack,
@@ -99,15 +99,15 @@ def main(subj):
     try:
         cine_myo_nii = nib.load("cine_myocardium.nii.gz")
         cine_myo_vol = cine_myo_nii.get_fdata()
-        print("Loaded cine myocardium")
+        logger.info("Loaded cine myocardium")
     except:
         cine_myo_vol = None
-        print("WARNING: No cine myocardium, will create from boundaries")
+        logger.warning("No cine myocardium, will create from boundaries")
 
     try:
         lge_myo_nii = nib.load("lge_myocardium.nii.gz")
         lge_myo_vol = lge_myo_nii.get_fdata()
-        print("Loaded LGE myocardium")
+        logger.info("Loaded LGE myocardium")
     except:
         lge_myo_vol = None
 
@@ -120,8 +120,8 @@ def main(subj):
     lge_vol = lge_nii.get_fdata()
     scar_vol = scar_nii.get_fdata()
 
-    print(f"Cine shape: {cine_vol.shape}")
-    print(f"LGE shape: {lge_vol.shape}")
+    logger.info(f"Cine shape: {cine_vol.shape}")
+    logger.info(f"LGE shape: {lge_vol.shape}")
 
     # Create LGE myocardium if needed
     if lge_myo_vol is None:
@@ -134,13 +134,13 @@ def main(subj):
     #-------------------------------------------------------#
     # STEP 1: Resample                                      #
     #-------------------------------------------------------#
-    print("\n" + "="*70)
-    print("STEP 1: RESAMPLING")
-    print("="*70)
+    logger.info("\n" + "="*70)
+    logger.info("STEP 1: RESAMPLING")
+    logger.info("="*70)
 
     zoom_x = cine_vol.shape[0] / lge_vol.shape[0]
     zoom_y = cine_vol.shape[1] / lge_vol.shape[1]
-    print(f"Zoom factors: x={zoom_x:.4f}, y={zoom_y:.4f}")
+    logger.info(f"Zoom factors: x={zoom_x:.4f}, y={zoom_y:.4f}")
 
     lge_resampled = np.zeros((cine_vol.shape[0], cine_vol.shape[1], lge_vol.shape[2]))
     scar_resampled = np.zeros((cine_vol.shape[0], cine_vol.shape[1], scar_vol.shape[2]), dtype=scar_vol.dtype)
@@ -154,9 +154,9 @@ def main(subj):
     #-------------------------------------------------------#
     # STEP 2: Analyze myocardium size (detect apex)         #
     #-------------------------------------------------------#
-    print("\n" + "="*70)
-    print("STEP 2: MYOCARDIUM SIZE ANALYSIS")
-    print("="*70)
+    logger.info("\n" + "="*70)
+    logger.info("STEP 2: MYOCARDIUM SIZE ANALYSIS")
+    logger.info("="*70)
 
     # Compute myocardium area for each cine slice
     myo_areas = []
@@ -185,14 +185,14 @@ def main(subj):
             slice_type = "APEX"
     
         slice_classification[cine_idx] = slice_type
-        print(f"  Slice {cine_idx:2d}: area={myo_areas[cine_idx]:6.0f} ({relative_area*100:5.1f}%) → {slice_type}")
+        logger.info(f"  Slice {cine_idx:2d}: area={myo_areas[cine_idx]:6.0f} ({relative_area*100:5.1f}%) → {slice_type}")
 
     #-------------------------------------------------------#
     # STEP 3: Match slices                                  #
     #-------------------------------------------------------#
-    print("\n" + "="*70)
-    print("STEP 3: SLICE MATCHING")
-    print("="*70)
+    logger.info("\n" + "="*70)
+    logger.info("STEP 3: SLICE MATCHING")
+    logger.info("="*70)
 
     def normalize_slice(img):
         img_flat = img.flatten()
@@ -219,14 +219,14 @@ def main(subj):
         if best_corr > CORRELATION_THRESHOLD:
             slice_matches[cine_idx] = best_lge_idx
 
-    print(f"Found {len(slice_matches)} matches")
+    logger.info(f"Found {len(slice_matches)} matches")
 
     #-------------------------------------------------------#
     # STEP 4: Apex-aware registration                        #
     #-------------------------------------------------------#
-    print("\n" + "="*70)
-    print("STEP 4: APEX-AWARE REGISTRATION")
-    print("="*70)
+    logger.info("\n" + "="*70)
+    logger.info("STEP 4: APEX-AWARE REGISTRATION")
+    logger.info("="*70)
 
     def register_adaptive(fixed_img, moving_img, moving_scar, fixed_mask, moving_mask,
                           slice_type, prev_transform=None):
@@ -325,7 +325,7 @@ def main(subj):
                     sitk.GetArrayFromImage(reg_scar),
                     final_transform.GetParameters())
         except Exception as e:
-            print(f"    Failed: {e}")
+            logger.error(f"    Registration failed: {e}")
             return moving_img, moving_scar, None
 
     # Register with apex awareness
@@ -336,7 +336,7 @@ def main(subj):
     for cine_idx, lge_idx in sorted(slice_matches.items()):
         slice_type = slice_classification.get(cine_idx, "MID")
     
-        print(f"Cine {cine_idx} ({slice_type:4s}) <-> LGE {lge_idx}...", end=" ")
+        logger.info(f"Cine {cine_idx} ({slice_type:4s}) <-> LGE {lge_idx}...")
     
         cine_mask = cine_myo_vol[:, :, cine_idx] if cine_myo_vol is not None else None
         lge_mask = lge_myo_resampled[:, :, lge_idx]
@@ -361,22 +361,22 @@ def main(subj):
             previous_transform = params
         
             if slice_type == "APEX" and APEX_METHOD == "translation":
-                print(f"✓ T=[{params[0]:+.2f},{params[1]:+.2f}]")
+                logger.info(f"✓ T=[{params[0]:+.2f},{params[1]:+.2f}]")
             elif BASE_METHOD == "rigid" and len(params) >= 3:
                 angle = np.rad2deg(params[0])
-                print(f"✓ θ={angle:+.2f}°, T=[{params[1]:+.2f},{params[2]:+.2f}]")
+                logger.info(f"✓ θ={angle:+.2f}°, T=[{params[1]:+.2f},{params[2]:+.2f}]")
             else:
-                print("✓")
+                logger.info("✓")
         else:
-            print("✗")
+            logger.info("✗")
             previous_transform = None  # Reset on failure
 
     #-------------------------------------------------------#
     # Gap filling (same smart method)                       #
     #-------------------------------------------------------#
-    print("\n" + "="*70)
-    print("STEP 5: GAP FILLING")
-    print("="*70)
+    logger.info("\n" + "="*70)
+    logger.info("STEP 5: GAP FILLING")
+    logger.info("="*70)
 
     def fill_gap_smart(scar_volume, start_idx, end_idx, cine_myo, method="weighted_median"):
         gap = end_idx - start_idx
@@ -426,9 +426,9 @@ def main(subj):
     # Visualization                                          #
     #-------------------------------------------------------#
     if VISUALIZE:
-        print("\n" + "="*70)
-        print("VISUALIZATION")
-        print("="*70)
+        logger.info("\n" + "="*70)
+        logger.info("VISUALIZATION")
+        logger.info("="*70)
     
         # Show base, mid, and apex examples
         base_slices = [idx for idx, t in slice_classification.items() if t == "BASE" and idx in slice_matches]
@@ -480,28 +480,28 @@ def main(subj):
         
             plt.tight_layout()
             plt.savefig(subj.paths.registration_viz_png, dpi=150, bbox_inches="tight")
-            print(f"Saved: {subj.paths.registration_viz_png}")
+            logger.info(f"Saved: {subj.paths.registration_viz_png}")
             plt.show()
 
     #-------------------------------------------------------#
     # Save                                                   #
     #-------------------------------------------------------#
-    print("\n" + "="*70)
-    print("RESULTS")
-    print("="*70)
+    logger.info("\n" + "="*70)
+    logger.info("RESULTS")
+    logger.info("="*70)
 
     total_voxels = np.sum(target_scar > 0)
     voxel_vol = np.prod(np.abs(np.diag(cine_nii.affine[:3, :3])))
     scar_vol_ml = total_voxels * voxel_vol / 1000
 
-    print(f"Total scar voxels: {total_voxels}")
-    print(f"Scar volume: {scar_vol_ml:.2f} mL")
+    logger.info(f"Total scar voxels: {total_voxels}")
+    logger.info(f"Scar volume: {scar_vol_ml:.2f} mL")
 
     out_nii = nib.Nifti1Image(target_scar, cine_nii.affine, cine_nii.header)
     nib.save(out_nii, subj.paths.output_scar_nifti)
 
-    print(f"Saved: {subj.paths.output_scar_nifti}")
-    print("\nCOMPLETE!")
+    logger.info(f"Saved: {subj.paths.output_scar_nifti}")
+    logger.info("\nCOMPLETE!")
 
 
 if __name__ == "__main__":

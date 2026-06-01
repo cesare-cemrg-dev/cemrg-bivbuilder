@@ -14,13 +14,13 @@ Constructor coupling note
 -------------------------
 ``data_root`` is the per-subject root; meshes live under
 ``<data_root>/<patient_id>/<mesh_subdir>/`` alongside every other
-per-subject artefact.  ``carp_install_dir`` is *system / runner* config;
-kept on ``Subject`` for now so the legacy scripts keep working, but it
-should move to a runner-config dataclass when the suite refactor
-(S2/S3 in ``.claude/pycermg_plan.html``) lands.  The one genuinely
-runner-side accessor (``meshtool_bin``) lives on ``Subject`` itself, not
-inside ``SubjectPaths`` -- that's the seam to delete when the runners
-take over.
+per-subject artefact.  ``meshtool_dir`` / ``carp_install_dir`` are
+*system / runner* config; both optional and kept on ``Subject`` for now so
+the legacy scripts keep working, but they should move to a runner-config
+dataclass when the suite refactor (S2/S3 in ``.claude/pycermg_plan.html``)
+lands.  The one genuinely runner-side accessor (``meshtool_bin``) lives on
+``Subject`` itself, not inside ``SubjectPaths`` -- that's the seam to delete
+when the runners take over.
 """
 from __future__ import annotations
 
@@ -90,8 +90,11 @@ class Subject:
         data_root
         config_file        path to the config.yaml that built this subject
 
-    Required (runner / system config, kept here transitionally):
-        carp_install_dir
+    Optional (runner / system config, kept here transitionally):
+        meshtool_dir       local meshtool install dir (default source)
+        carp_install_dir   CARPentry install; overrides meshtool_dir
+        Only script 5 consumes these, and only it fails loudly if both
+        are absent.
 
     Layout overrides default to the names the project ships with;
     override per-subject (via config.yaml) when the on-disk layout
@@ -103,7 +106,13 @@ class Subject:
     patient_id: str
     data_root: Path
     config_file: Path                  # provenance: which config.yaml built this
-    carp_install_dir: Path             # runner config (transitional)
+
+    # Runner / system config (transitional). Both optional; only script 5
+    # needs a meshtool, and it fails loudly there if neither is set.
+    # `meshtool_dir` (a local meshtool install) is the default source;
+    # `carp_install_dir` (a CARPentry install) overrides it when set.
+    meshtool_dir: Path | None = None
+    carp_install_dir: Path | None = None
 
     # Layout overrides -- subject data side
     cvi42wsx_dirname: str = "cvi42wsx"
@@ -166,9 +175,18 @@ class Subject:
 
     # System-config accessor.  Lives on Subject (not SubjectPaths) so it's
     # easy to spot and delete when CarpRunner / MeshtoolWrapper take over.
+    # CARPentry's bundled meshtool takes precedence (override); otherwise the
+    # standalone `meshtool_dir`. Raises if neither is configured.
     @property
     def meshtool_bin(self) -> Path:
-        return self.carp_install_dir / "meshtool" / "meshtool"
+        if self.carp_install_dir is not None:
+            return self.carp_install_dir / "meshtool" / "meshtool"
+        if self.meshtool_dir is not None:
+            return self.meshtool_dir / "meshtool"
+        raise ValueError(
+            "Subject has neither carp_install_dir nor meshtool_dir; "
+            "cannot locate a meshtool binary."
+        )
 
 
 # --------------------------------------------------------------------- #
@@ -213,7 +231,10 @@ def to_json(subj: Subject, filepath: Path | None = None) -> str:
         "patient_id": subj.patient_id,
         "data_root": str(subj.data_root),
         "config_file": str(subj.config_file),
-        "carp_install_dir": str(subj.carp_install_dir),
+        "meshtool_dir": str(subj.meshtool_dir) if subj.meshtool_dir else None,
+        "carp_install_dir": (
+            str(subj.carp_install_dir) if subj.carp_install_dir else None
+        ),
         "paths": {
             k: str(v) if isinstance(v, Path) else v
             for k, v in asdict(subj.paths).items()
