@@ -8,8 +8,25 @@ version = "0.1.0"
 description = "Cardiac imaging project built on the pycemrg suite."
 requires-python = ">=3.9"
 dependencies = [
+    "vtk",
+    "opencv-python",
+    "pydicom",
+    "nibabel",
+    "SimpleITK",
+    "scikit-image",
+    "scikit-learn",
+    "numpy",
+    "scipy",
+    "pandas",
+    "matplotlib",
+    "pyyaml",
     "pycemrg",
+    "pycemrg-model-creation",
 ]
+
+[project.urls]
+"Homepage" = "https://github.com/OpenHeartDevelopers/cemrg-bivbuilder"
+"Bug Tracker" = "https://github.com/OpenHeartDevelopers/cemrg-bivbuilder/issues"
 
 [tool.setuptools.packages.find]
 where = ["src"]

@@ -6,10 +6,15 @@ Saves contour image and masks (.png) as nifti files
 '''
 
 ## Imports
+import logging
 import glob
 import SimpleITK as sitk
 from typing import List
 from pathlib import Path
+
+from pycemrg.core.logs import setup_logging
+setup_logging()
+logger = logging.getLogger("SaveNifti")
 
 from config import build_arg_parser, subject_from_args
 
@@ -46,7 +51,7 @@ def save_nifti(path_to_png: str,
         pngs = []
         for f in glob.glob(path_to_png + '/*.png'):
             pngs.append(f)
-        print('Default order:', pngs)
+        logger.info('Default order:', pngs)
         if reorder:
             pngs_reordered = []
             # pngs = [pngs[i-1] for i in reorder]
@@ -62,7 +67,7 @@ def save_nifti(path_to_png: str,
         reader.SetFileNames(pngs_reordered)
         img = reader.Execute()
         sitk.WriteImage(img, f'{png_type}.nii.gz')
-        print(f"Saved {png_type}.nii.gz with {len(pngs_reordered)} slices.")
+        logger.info(f"Saved {png_type}.nii.gz with {len(pngs_reordered)} slices.")
         
     else:
         for f in glob.glob(path_to_png + '/*.png'):
@@ -78,9 +83,9 @@ def save_subject_nifti(subj, png_type: str, reorder: List[int] = [], save_as_ser
         pngs: List[Path] = []
         for f in glob.glob(path_to_png + '/*.png'):
             pngs.append(Path(f))
-        print(f'Default order: {path_to_png}')
+        logger.info(f'Default order: {path_to_png}')
         for ix, png in enumerate(pngs):
-            print(f'\t[{ix+1}.] {png.name}')
+            logger.info(f'\t[{ix+1}.] {png.name}')
         
         if reorder:
             pngs_reordered:List[Path] = []
@@ -97,7 +102,7 @@ def save_subject_nifti(subj, png_type: str, reorder: List[int] = [], save_as_ser
         reader.SetFileNames(pngs_reordered)
         img = reader.Execute()
         sitk.WriteImage(img, subj.paths.output_dir / f'{png_type}.nii.gz')
-        print(f"Saved {png_type}.nii.gz with {len(pngs_reordered)} slices.")
+        logger.info(f"Saved {png_type}.nii.gz with {len(pngs_reordered)} slices.")
         
     else:
         for f in glob.glob(path_to_png + '/*.png'):
@@ -110,7 +115,7 @@ def main(subj, order):
     save_as_series = True
     save_subject_nifti(subj, 'volume', list(order), save_as_series)
     save_subject_nifti(subj, 'segmentation', list(order), save_as_series)
-    print('Nifti files saved successfully!')
+    logger.info('Nifti files saved successfully!')
 
 
 if __name__ == '__main__':

@@ -7,12 +7,17 @@ Scar detection using CVI42 reference contours.
 
 ## Imports
 import os
+import logging
 import cv2
 import numpy as np
 import pandas as pd
 import pydicom
 from skimage import io
 import matplotlib.pyplot as plt
+
+from pycemrg.core.logs import setup_logging
+setup_logging()
+logger = logging.getLogger("ScarDetection")
 
 from config import (
     build_arg_parser,
@@ -317,21 +322,21 @@ def process_with_reference_fallback(
     os.makedirs(output_images_dir, exist_ok=True)
     os.makedirs(output_viz_dir, exist_ok=True)
     
-    print(f"\n{'='*80}")
-    print(f"SCAR DETECTION WITH REFERENCE FALLBACK")
-    print(f"Method: {method.upper()}")
+    logger.info(f"\n{'='*80}")
+    logger.info(f"SCAR DETECTION WITH REFERENCE FALLBACK")
+    logger.info(f"Method: {method.upper()}")
     if method == 'nsd':
-        print(f"n-SD: {n_sd}")
-    print(f"Fallback strategy: {fallback_method.upper()}")
-    print(f"{'='*80}\n")
+        logger.info(f"n-SD: {n_sd}")
+    logger.info(f"Fallback strategy: {fallback_method.upper()}")
+    logger.info(f"{'='*80}\n")
     
     # Get DICOM subdirectories
     dicom_subdirs = [d for d in os.listdir(lge_dicom_dir) 
                      if os.path.isdir(os.path.join(lge_dicom_dir, d))]
     
     # PASS 1: Collect reference statistics from slices that have them
-    print("PASS 1: Collecting reference statistics from slices with saReferenceMyoContour...")
-    print("-" * 80)
+    logger.info("PASS 1: Collecting reference statistics from slices with saReferenceMyoContour...")
+    logger.info("-" * 80)
     
     reference_database = []  # Store reference stats from each slice
     slice_info = []  # Store info about all slices
@@ -407,38 +412,38 @@ def process_with_reference_fallback(
                         slice_data['ref_std'] = ref_std
                         slice_data['ref_pixels'] = ref_pixels
                         
-                        print(f"   {dicom_file}: ref_mean={ref_mean:.1f}, ref_std={ref_std:.1f}")
+                        logger.info(f"   {dicom_file}: ref_mean={ref_mean:.1f}, ref_std={ref_std:.1f}")
                 
                 slice_info.append(slice_data)
                 global_slice_idx += 1
                 
             except Exception as e:
-                print(f"  ERROR: {dicom_file}: {e}")
+                logger.info(f"  ERROR: {dicom_file}: {e}")
                 global_slice_idx += 1
     
     # Calculate fallback statistics
-    print(f"\n{'-'*80}")
-    print(f"Found {len(reference_database)} slices with reference ROI")
-    print(f"Found {len(slice_info)} total slices to process")
-    print(f"Slices needing fallback: {len(slice_info) - len(reference_database)}")
+    logger.info(f"\n{'-'*80}")
+    logger.info(f"Found {len(reference_database)} slices with reference ROI")
+    logger.info(f"Found {len(slice_info)} total slices to process")
+    logger.info(f"Slices needing fallback: {len(slice_info) - len(reference_database)}")
     
     if len(reference_database) == 0:
-        print("\n ERROR: No slices have saReferenceMyoContour!")
-        print("Cannot use fallback method. Consider using automatic detection for all slices.")
+        logger.info("\n ERROR: No slices have saReferenceMyoContour!")
+        logger.info("Cannot use fallback method. Consider using automatic detection for all slices.")
         return None, None
     
     # Calculate average reference statistics
     avg_ref_mean = np.mean([r['ref_mean'] for r in reference_database])
     avg_ref_std = np.mean([r['ref_std'] for r in reference_database])
     
-    print(f"\nAverage reference statistics (from {len(reference_database)} slices):")
-    print(f"  Mean: {avg_ref_mean:.2f}")
-    print(f"  Std:  {avg_ref_std:.2f}")
+    logger.info(f"\nAverage reference statistics (from {len(reference_database)} slices):")
+    logger.info(f"  Mean: {avg_ref_mean:.2f}")
+    logger.info(f"  Std:  {avg_ref_std:.2f}")
     
     # PASS 2: Process all slices, using fallback for those without reference
-    print(f"\n{'='*80}")
-    print("PASS 2: Processing all slices with scar detection...")
-    print(f"{'='*80}\n")
+    logger.info(f"\n{'='*80}")
+    logger.info("PASS 2: Processing all slices with scar detection...")
+    logger.info(f"{'='*80}\n")
     
     stats_all = {
         'total_slices': len(slice_info),
@@ -493,7 +498,7 @@ def process_with_reference_fallback(
                     # Use automatic detection
                     ref_mean, ref_std = auto_detect_reference(lge_image, myo_mask)
                     if ref_mean is None:
-                        print(f"  ⊘ {filename} - automatic detection failed")
+                        logger.info(f"  ⊘ {filename} - automatic detection failed")
                         continue
                     ref_pixels = int(0.4 * np.sum(myo_mask))
                     ref_source = 'auto (darkest 40%)'
@@ -528,16 +533,16 @@ def process_with_reference_fallback(
                 stats_all['scar_percentages'].append(scar_pct_cleaned)
             
             # Log
-            print(f"\n  {filename}")
-            print(f"    Reference source: {ref_source}")
-            print(f"    Reference: mean={ref_mean:.1f}, std={ref_std:.1f}")
-            print(f"    Threshold: {threshold:.1f}")
+            logger.info(f"\n  {filename}")
+            logger.info(f"    Reference source: {ref_source}")
+            logger.info(f"    Reference: mean={ref_mean:.1f}, std={ref_std:.1f}")
+            logger.info(f"    Threshold: {threshold:.1f}")
             if excluded_pixels > 0:
-                print(f"    Excluded (false positives): {excluded_pixels} pixels")
-            print(f"    Scar: {scar_pixels_cleaned} pixels ({scar_pct_cleaned:.1f}%)")
+                logger.info(f"    Excluded (false positives): {excluded_pixels} pixels")
+            logger.info(f"    Scar: {scar_pixels_cleaned} pixels ({scar_pct_cleaned:.1f}%)")
             
             if scar_pixels_cleaned > 0:
-                print(f"    ★★★ SCAR DETECTED ★★★")
+                logger.info(f"    ★★★ SCAR DETECTED ★★★")
             
             # Save masks (only two labels: myocardium and scar)
             Y, X = slice_data['Y'], slice_data['X']
@@ -585,7 +590,7 @@ def process_with_reference_fallback(
             all_results.append(result)
             
         except Exception as e:
-            print(f"  ERROR: {filename}: {e}")
+            logger.info(f"  ERROR: {filename}: {e}")
             import traceback
             traceback.print_exc()
     
@@ -598,7 +603,7 @@ def process_with_reference_fallback(
         csv_path = os.path.join(os.path.dirname(output_masks_dir), 
                                 f'scar_detection_results_fallback_{fallback_method}.csv')
         results_df.to_csv(csv_path, index=False)
-        print(f"\n Saved results to: {csv_path}")
+        logger.info(f"\n Saved results to: {csv_path}")
     
     return stats_all, all_results
 
@@ -716,42 +721,42 @@ def print_summary_with_fallback(stats_all, all_results, output_dir):
     -------
     None 
     '''
-    print("\n" + "="*80)
-    print("PROCESSING SUMMARY")
-    print("="*80)
-    print(f"Total slices processed: {stats_all['total_slices']}")
-    print(f"Slices with own reference: {stats_all['slices_with_own_reference']}")
-    print(f"Slices using fallback: {stats_all['slices_with_fallback']}")
-    print(f"Slices with SCAR: {stats_all['slices_with_scar']}")
-    print(f"Total scar pixels: {stats_all['total_scar_pixels']}")
+    logger.info("\n" + "="*80)
+    logger.info("PROCESSING SUMMARY")
+    logger.info("="*80)
+    logger.info(f"Total slices processed: {stats_all['total_slices']}")
+    logger.info(f"Slices with own reference: {stats_all['slices_with_own_reference']}")
+    logger.info(f"Slices using fallback: {stats_all['slices_with_fallback']}")
+    logger.info(f"Slices with SCAR: {stats_all['slices_with_scar']}")
+    logger.info(f"Total scar pixels: {stats_all['total_scar_pixels']}")
     
     if stats_all['scar_percentages']:
-        print(f"\nScar burden statistics:")
-        print(f"  Mean: {np.mean(stats_all['scar_percentages']):.2f}%")
-        print(f"  Median: {np.median(stats_all['scar_percentages']):.2f}%")
-        print(f"  Range: [{np.min(stats_all['scar_percentages']):.2f}%, {np.max(stats_all['scar_percentages']):.2f}%]")
+        logger.info(f"\nScar burden statistics:")
+        logger.info(f"  Mean: {np.mean(stats_all['scar_percentages']):.2f}%")
+        logger.info(f"  Median: {np.median(stats_all['scar_percentages']):.2f}%")
+        logger.info(f"  Range: [{np.min(stats_all['scar_percentages']):.2f}%, {np.max(stats_all['scar_percentages']):.2f}%]")
     
     # Breakdown by reference source
     if all_results:
-        print(f"\nBreakdown by reference source:")
+        logger.info(f"\nBreakdown by reference source:")
         sources = [r['reference_source'] for r in all_results]
         for source in set(sources):
             count = sources.count(source)
             with_scar = sum(1 for r in all_results if r['reference_source'] == source and r['scar_pixels'] > 0)
-            print(f"  {source}: {count} slices ({with_scar} with scar)")
+            logger.info(f"  {source}: {count} slices ({with_scar} with scar)")
     
     # Exclusion statistics
     if all_results:
         slices_with_exclude = sum(1 for r in all_results if r.get('has_exclude_area', False))
         total_excluded = sum(r.get('excluded_false_positives', 0) for r in all_results)
-        print(f"\nExclusion (false positive removal) statistics:")
-        print(f"  Slices with exclude area: {slices_with_exclude}")
-        print(f"  Total excluded pixels: {total_excluded}")
+        logger.info(f"\nExclusion (false positive removal) statistics:")
+        logger.info(f"  Slices with exclude area: {slices_with_exclude}")
+        logger.info(f"  Total excluded pixels: {total_excluded}")
         if slices_with_exclude > 0:
             avg_excluded = total_excluded / slices_with_exclude
-            print(f"  Average excluded per slice: {avg_excluded:.1f} pixels")
+            logger.info(f"  Average excluded per slice: {avg_excluded:.1f} pixels")
     
-    print(f"\n Outputs saved to: {output_dir}")
+    logger.info(f"\n Outputs saved to: {output_dir}")
 
 
 def _resolve_pickle_dir(subj):

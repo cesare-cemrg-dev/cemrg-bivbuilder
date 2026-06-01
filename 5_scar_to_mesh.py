@@ -29,6 +29,7 @@ The fix decouples two independent error sources using parameterised mapping:
 
 ## Imports
 import os
+import logging
 import subprocess
 import numpy as np
 import pandas as pd
@@ -38,6 +39,11 @@ from vtkmodules.util.numpy_support import numpy_to_vtk, vtk_to_numpy
 import matplotlib.pyplot as plt
 from mpl_toolkits.mplot3d import Axes3D
 from sklearn.neighbors import NearestNeighbors
+
+from pycemrg_model_creation.tools import MeshtoolWrapper
+from pycemrg.core.logs import setup_logging
+setup_logging()
+logger = logging.getLogger("ScarToMesh")
 
 from config import build_arg_parser, subject_from_args
 
@@ -71,7 +77,7 @@ def _load_carp_env(carp_install_dir: str) -> dict:
     import os
     config_sh = os.path.join(carp_install_dir, "config.sh")
     if not os.path.exists(config_sh):
-        print(f"WARNING: {config_sh} not found; meshtool will inherit current env.")
+        logger.info(f"WARNING: {config_sh} not found; meshtool will inherit current env.")
         return os.environ.copy()
     raw = subprocess.check_output(
         ["bash", "-c", f"source {config_sh} >/dev/null 2>&1 && env -0"],
@@ -86,12 +92,12 @@ meshname   = 'LV_myo'
 # Extract LV_myo
 cmd = meshtoolloc
 cmd += f' extract mesh -msh={mesh_path}/torso_tet -tags=23 -submsh={mesh_path}/{meshname} -ifmt=carp_txt -ofmt=carp_txt'
-print(f'Extracting {meshname} mesh...')
+logger.info(f'Extracting {meshname} mesh...')
 try:
     subprocess.run(cmd, shell=True, check=True, env=_carp_env)
-    print(f'{meshname} mesh extracted successfully.')
+    logger.info(f'{meshname} mesh extracted successfully.')
 except subprocess.CalledProcessError as e:
-    print(f'Error during mesh extraction: {e}')
+    logger.info(f'Error during mesh extraction: {e}')
     exit(1)
 
 
@@ -248,17 +254,17 @@ def marching_cubes_surface(sitk_binary, smooth_iterations=150,
     smoother.BoundarySmoothingOn()
     smoother.Update()
 
-    print(f'  Surface points:    {smoother.GetOutput().GetNumberOfPoints()}')
-    print(f'  Surface triangles: {smoother.GetOutput().GetNumberOfCells()}')
+    logger.info(f'  Surface points:    {smoother.GetOutput().GetNumberOfPoints()}')
+    logger.info(f'  Surface triangles: {smoother.GetOutput().GetNumberOfCells()}')
     return smoother.GetOutput()
 
-print('\nBuilding myo+scar union mask...')
+logger.info('\nBuilding myo+scar union mask...')
 union_mask = get_union_mask(scar_seg_path, label_myo=MYO_LABEL, label_scar=SCAR_LABEL)
 
-print('Building LGE myo+scar union surface (marching cubes)...')
+logger.info('Building LGE myo+scar union surface (marching cubes)...')
 mri_union_surface = marching_cubes_surface(union_mask, keep_largest=True)
 
-print('Building LGE scar surface (marching cubes)...')
+logger.info('Building LGE scar surface (marching cubes)...')
 scar_mask_sitk   = binary_mask_from_file(scar_seg_path, label=SCAR_LABEL)
 mri_scar_surface = marching_cubes_surface(scar_mask_sitk, keep_largest=False)
 
@@ -275,10 +281,10 @@ def apply_translation_to_surface(surface, translation):
 union_surf_pts_raw = vtk_to_numpy(mri_union_surface.GetPoints().GetData())
 translation        = msh_pts.mean(axis=0) - union_surf_pts_raw.mean(axis=0)
 
-print(f'\nCentroid pre-alignment:')
-print(f'  LGE union surface centroid: {union_surf_pts_raw.mean(axis=0).round(2)}')
-print(f'  Mesh centroid:              {msh_pts.mean(axis=0).round(2)}')
-print(f'  Translation applied:        {translation.round(2)}')
+logger.info(f'\nCentroid pre-alignment:')
+logger.info(f'  LGE union surface centroid: {union_surf_pts_raw.mean(axis=0).round(2)}')
+logger.info(f'  Mesh centroid:              {msh_pts.mean(axis=0).round(2)}')
+logger.info(f'  Translation applied:        {translation.round(2)}')
 
 mri_union_surface = apply_translation_to_surface(mri_union_surface, translation)
 mri_scar_surface  = apply_translation_to_surface(mri_scar_surface,  translation)
@@ -336,7 +342,7 @@ def extract_endo_epi_surfaces(pts, elems):
 
     endo_face_mask = dots < -NORMAL_DOT_THRESHOLD
     epi_face_mask  = dots >  NORMAL_DOT_THRESHOLD
-    print(f'  Endo faces: {endo_face_mask.sum()},  Epi faces: {epi_face_mask.sum()}')
+    logger.info(f'  Endo faces: {endo_face_mask.sum()},  Epi faces: {epi_face_mask.sum()}')
 
     def faces_to_pts(surface, face_mask):
         node_set = set()
@@ -348,8 +354,8 @@ def extract_endo_epi_surfaces(pts, elems):
 
     endo_pts = faces_to_pts(surface_with_normals, endo_face_mask)
     epi_pts  = faces_to_pts(surface_with_normals, epi_face_mask)
-    print(f'  Endo surface: {len(endo_pts)} points')
-    print(f'  Epi  surface: {len(epi_pts)} points')
+    logger.info(f'  Endo surface: {len(endo_pts)} points')
+    logger.info(f'  Epi  surface: {len(epi_pts)} points')
     return endo_pts, epi_pts
 
 
@@ -400,15 +406,15 @@ def lge_shells_from_surface(union_surface, erosion_label_img, myo_label, scar_la
 
     endo_pts = faces_to_pts(surf_wn, endo_face_mask)
     epi_pts  = faces_to_pts(surf_wn, epi_face_mask)
-    print(f'  LGE endo shell: {len(endo_pts)} pts,  epi shell: {len(epi_pts)} pts')
+    logger.info(f'  LGE endo shell: {len(endo_pts)} pts,  epi shell: {len(epi_pts)} pts')
     return endo_pts, epi_pts
 
 
 # --- Compute mesh endo/epi and tm BEFORE ICP ---
-print('\nExtracting mesh endo/epi surfaces for tm-weighted ICP...')
+logger.info('\nExtracting mesh endo/epi surfaces for tm-weighted ICP...')
 mesh_endo_pts, mesh_epi_pts = extract_endo_epi_surfaces(msh_pts_full, msh_elems)
 
-print('Computing normalised transmural coordinates for mesh nodes...')
+logger.info('Computing normalised transmural coordinates for mesh nodes...')
 tm_nodes = compute_transmural_coords(msh_pts_full, mesh_endo_pts, mesh_epi_pts)
 
 # Per-element tm = mean of node tms
@@ -416,9 +422,9 @@ elem_tm = np.array([
     tm_nodes[row[1:-1].astype(int)].mean()
     for row in msh_elems
 ])
-print(f'  Mesh element tm range: [{elem_tm.min():.3f}, {elem_tm.max():.3f}]')
+logger.info(f'  Mesh element tm range: [{elem_tm.min():.3f}, {elem_tm.max():.3f}]')
 
-print('Extracting LGE endo/epi shells...')
+logger.info('Extracting LGE endo/epi shells...')
 lge_endo_shell_pts, lge_epi_shell_pts = lge_shells_from_surface(
     mri_union_surface, None, MYO_LABEL, SCAR_LABEL
 )
@@ -437,7 +443,7 @@ scar_vox_pts_aligned = scar_vox_pts + translation
 scar_tm_lge = compute_transmural_coords(
     scar_vox_pts_aligned, lge_endo_shell_pts, lge_epi_shell_pts
 )
-print(f'  LGE scar tm: mean={scar_tm_lge.mean():.3f}, std={scar_tm_lge.std():.3f}')
+logger.info(f'  LGE scar tm: mean={scar_tm_lge.mean():.3f}, std={scar_tm_lge.std():.3f}')
 
 
 #-----------------------------------------------------#
@@ -491,9 +497,9 @@ def icp_registration_tm_weighted(source_pts, target_pts,
         T = T_iter @ T
 
         mean_dist = np.linalg.norm(transformed_3d - closest_3d, axis=1).mean()
-        print(f'ICP Iteration {i+1}: mean 3D distance = {mean_dist:.4f} mm')
+        logger.info(f'ICP Iteration {i+1}: mean 3D distance = {mean_dist:.4f} mm')
         if mean_dist < tolerance:
-            print('ICP converged.')
+            logger.info('ICP converged.')
             break
 
     return T, (T @ source_h.T).T[:, :3]
@@ -514,7 +520,7 @@ lge_endo_tm = compute_transmural_coords(
 
 msh_endo_tm = compute_transmural_coords(msh_endo_pts, mesh_endo_pts, mesh_epi_pts)
 
-print(f'\nPerforming tm-weighted endo-surface ICP (tm_weight={TM_WEIGHT})...')
+logger.info(f'\nPerforming tm-weighted endo-surface ICP (tm_weight={TM_WEIGHT})...')
 T_icp, _ = icp_registration_tm_weighted(
     source_pts=lge_endo_pts, target_pts=msh_endo_pts,
     source_tm=lge_endo_tm,   target_tm=msh_endo_tm,
@@ -598,10 +604,10 @@ mapped_scar_mask     = surface_to_binary_mask(mri_scar_mapped_back, original_sca
 
 dice          = dice_coefficient(original_scar_mask, mapped_scar_mask)
 hd_95, hd_max = hausdorff_distance(original_scar_mask, mapped_scar_mask)
-print(f'\nValidation Results:')
-print(f'  Dice Coefficient: {dice:.4f}')
-print(f'  Hausdorff HD-95:  {hd_95:.2f} mm')
-print(f'  Hausdorff HD-max: {hd_max:.2f} mm')
+logger.info(f'\nValidation Results:')
+logger.info(f'  Dice Coefficient: {dice:.4f}')
+logger.info(f'  Hausdorff HD-95:  {hd_95:.2f} mm')
+logger.info(f'  Hausdorff HD-max: {hd_max:.2f} mm')
 
 def visualize_mask_slices(mask1, mask2, slice_axis=0, zoom_to_roi=True,
                            roi_margin=10, dice=None, hd_95=None, hd_max=None):
@@ -701,7 +707,7 @@ def remove_small_scar_components(elems, elem_centroids, scar_mask,
         return scar_mask
         
     scar_centroids = elem_centroids[scar_indices]
-    print(f'  Finding connected components among {len(scar_indices)} scar elements...')
+    logger.info(f'  Finding connected components among {len(scar_indices)} scar elements...')
 
     nbrs = NearestNeighbors(radius=radius, algorithm='ball_tree').fit(scar_centroids)
     adj  = nbrs.radius_neighbors_graph(scar_centroids, mode='connectivity')
@@ -713,12 +719,12 @@ def remove_small_scar_components(elems, elem_centroids, scar_mask,
     cleaned[scar_indices[keep_mask]] = True
 
     removed = scar_mask.sum() - cleaned.sum()
-    print(f'  Removed {removed} spurious elements')
+    logger.info(f'  Removed {removed} spurious elements')
     return cleaned
 
 
 # --- Stage a: Parameterised Lateral Tagging (Endocardial Projection) ---
-print('\nStage a: Establishing lateral footprint via Endocardial Projection...')
+logger.info('\nStage a: Establishing lateral footprint via Endocardial Projection...')
 
 endo_tree = NearestNeighbors(n_neighbors=1, algorithm='auto').fit(msh_endo_pts)
 
@@ -734,12 +740,12 @@ lateral_dists, _ = footprint_tree.kneighbors(elem_footprint_pts)
 
 in_scar_lateral = (lateral_dists.flatten() < LATERAL_TOLERANCE)
 
-print(f'  Total elements: {len(msh_elems)}')
-print(f'  Elements in lateral footprint: {in_scar_lateral.sum()} ({in_scar_lateral.sum()/len(msh_elems)*100:.1f}%)')
+logger.info(f'  Total elements: {len(msh_elems)}')
+logger.info(f'  Elements in lateral footprint: {in_scar_lateral.sum()} ({in_scar_lateral.sum()/len(msh_elems)*100:.1f}%)')
 
 
 # --- Stage b: Local Neighborhood Transmural Re-tagging (k-NN Volume) ---
-print('\nStage b: Local k-NN volumetric depth filtering with boundary anchoring...')
+logger.info('\nStage b: Local k-NN volumetric depth filtering with boundary anchoring...')
 
 def filter_by_transmural_depth_local(elem_centroids, elem_tm, in_scar_lateral, 
                                      scar_pts, scar_tm, tm_margin=0.05, k=20):
@@ -794,10 +800,10 @@ def filter_by_transmural_depth_local(elem_centroids, elem_tm, in_scar_lateral,
     # Tag the successful elements
     in_scar_final[candidate_idx[passed_tm_check]] = True
 
-    print(f'  Candidate elements (passed lateral check): {len(candidate_idx)}')
-    print(f'  Endocardial snaps triggered:               {snap_endo_mask.sum()}')
-    print(f'  Epicardial snaps triggered:                {snap_epi_mask.sum()}')
-    print(f'  Final elements passing local depth check:  {passed_tm_check.sum()}')
+    logger.info(f'  Candidate elements (passed lateral check): {len(candidate_idx)}')
+    logger.info(f'  Endocardial snaps triggered:               {snap_endo_mask.sum()}')
+    logger.info(f'  Epicardial snaps triggered:                {snap_epi_mask.sum()}')
+    logger.info(f'  Final elements passing local depth check:  {passed_tm_check.sum()}')
     
     return in_scar_final
 
@@ -811,14 +817,14 @@ in_scar_retagged = filter_by_transmural_depth_local(
 )
 
 # Final small-component cleanup
-print('\nRemoving small spurious components (post-retag)...')
+logger.info('\nRemoving small spurious components (post-retag)...')
 in_scar_final = remove_small_scar_components(
     msh_elems, elem_centroids, in_scar_retagged,
     min_elems=2, radius=0.5
 )
 
 # Make sure there are no myo elements trapped inside scar
-print('\nRemoving trapped healthy myo islands to prevent PDE singularities...')
+logger.info('\nRemoving trapped healthy myo islands to prevent PDE singularities...')
 
 def remove_trapped_myo_islands(elems, elem_centroids, scar_mask, radius=2.0):
     from scipy.sparse.csgraph import connected_components as sp_cc
@@ -829,7 +835,7 @@ def remove_trapped_myo_islands(elems, elem_centroids, scar_mask, radius=2.0):
         return scar_mask
         
     myo_centroids = elem_centroids[myo_indices]
-    print(f'  Finding connected components among {len(myo_indices)} healthy myo elements...')
+    logger.info(f'  Finding connected components among {len(myo_indices)} healthy myo elements...')
 
     # 2. Build adjacency graph for healthy myo
     nbrs = NearestNeighbors(radius=radius, algorithm='ball_tree').fit(myo_centroids)
@@ -853,16 +859,16 @@ def remove_trapped_myo_islands(elems, elem_centroids, scar_mask, radius=2.0):
     new_scar_mask = scar_mask.copy()
     new_scar_mask[trapped_indices] = True
 
-    print(f'  Found {n_components} distinct healthy myo components.')
-    print(f'  Converted {len(trapped_indices)} trapped myo elements into scar.')
+    logger.info(f'  Found {n_components} distinct healthy myo components.')
+    logger.info(f'  Converted {len(trapped_indices)} trapped myo elements into scar.')
     
     return new_scar_mask
 
 from sklearn.neighbors import NearestNeighbors
 nbrs = NearestNeighbors(n_neighbors=2).fit(elem_centroids)
 dists, _ = nbrs.kneighbors(elem_centroids)                                                                                
-print("Median nearest-neighbor dist:", np.median(dists[:,1]))
-print("95th pct nearest-neighbor dist:", np.percentile(dists[:,1], 95))
+logger.info("Median nearest-neighbor dist:", np.median(dists[:,1]))
+logger.info("95th pct nearest-neighbor dist:", np.percentile(dists[:,1], 95))
 
 # Execute the island scrubber
 in_scar_final = remove_trapped_myo_islands(
@@ -877,16 +883,16 @@ def write_elem_with_scar(elems, scar_mask, outpath, scar_tag=2):
         f.write(f'{len(new_elems)}\n')
         for row in new_elems:
             f.write(' '.join(row) + '\n')
-    print(f'  Saved: {outpath}')
+    logger.info(f'  Saved: {outpath}')
 
 write_elem_with_scar(msh_elems, in_scar_final, _subj.paths.lv_myo_scar_elem, scar_tag=SCAR_TAG)
 
-print(f'\nSummary:')
-print(f'  eidx length:        {len(eidx)}')
-print(f'  in_scar_final size: {len(in_scar_final)}')
-print(f'  elems size:         {len(msh_elems)}')
-print(f'  Torso elements:     {len(torso_elems)}')
-print(f'  eidx max:           {eidx.max()}') 
+logger.info(f'\nSummary:')
+logger.info(f'  eidx length:        {len(eidx)}')
+logger.info(f'  in_scar_final size: {len(in_scar_final)}')
+logger.info(f'  elems size:         {len(msh_elems)}')
+logger.info(f'  Torso elements:     {len(torso_elems)}')
+logger.info(f'  eidx max:           {eidx.max()}') 
 
 # Map LV_myo scar tags back to torso mesh
 for submesh_idx, torso_idx in enumerate(eidx):
@@ -897,7 +903,7 @@ with open(_subj.paths.torso_scar_elem, 'w') as f:
     f.write(f'{len(torso_elems)}\n')
     for row in torso_elems:
         f.write(' '.join(row) + '\n')
-print(f'  Saved: {_subj.paths.torso_scar_elem}')
+logger.info(f'  Saved: {_subj.paths.torso_scar_elem}')
 
 #---------------------------------------------------------#
 # 9. Clinical Validation: Mesh Volume vs. Clinical 5SD    #
@@ -916,7 +922,7 @@ def calculate_tetrahedron_volumes(pts, elems):
     
     return volumes
 
-print('\n--- Clinical Validation Metrics ---')
+logger.info('\n--- Clinical Validation Metrics ---')
 
 tet_volumes_mm3 = calculate_tetrahedron_volumes(msh_pts_full, msh_elems)
 tet_volumes_cm3 = tet_volumes_mm3 / 1000.0
@@ -930,19 +936,19 @@ scar_mass_g      = scar_vol_cm3 * MYO_DENSITY
 
 mesh_scar_burden_pct = (scar_mass_g / total_myo_mass_g) * 100
 
-print(f"Mesh Total Myo Mass: {total_myo_mass_g:.2f} g  (Vol: {total_myo_vol_cm3:.2f} cm)")
-print(f"Mesh Scar Mass:      {scar_mass_g:.2f} g  (Vol: {scar_vol_cm3:.2f} cm)")
-print(f"Mesh Scar Burden:    {mesh_scar_burden_pct:.2f}%")
-print("-" * 35)
-print(f"Clinical Scar Mass:   {clinician_scar_mass} g")
-print(f"Clinical Scar Burden: {clinician_scar_burden}%")
+logger.info(f"Mesh Total Myo Mass: {total_myo_mass_g:.2f} g  (Vol: {total_myo_vol_cm3:.2f} cm)")
+logger.info(f"Mesh Scar Mass:      {scar_mass_g:.2f} g  (Vol: {scar_vol_cm3:.2f} cm)")
+logger.info(f"Mesh Scar Burden:    {mesh_scar_burden_pct:.2f}%")
+logger.info("-" * 35)
+logger.info(f"Clinical Scar Mass:   {clinician_scar_mass} g")
+logger.info(f"Clinical Scar Burden: {clinician_scar_burden}%")
 
 mass_error   = abs(scar_mass_g - clinician_scar_mass)
 burden_error = abs(mesh_scar_burden_pct - clinician_scar_burden)
 
-print(f"\nDiscrepancy:")
-print(f"  Absolute Mass Diff: {mass_error:.2f} g")
-print(f"  Burden Difference:  {burden_error:.2f} percentage points")
+logger.info(f"\nDiscrepancy:")
+logger.info(f"  Absolute Mass Diff: {mass_error:.2f} g")
+logger.info(f"  Burden Difference:  {burden_error:.2f} percentage points")
 
 # Save stats to a text file
 with open(f'{mesh_path}/validation_metrics.txt', 'w') as f:
@@ -956,12 +962,12 @@ with open(f'{mesh_path}/validation_metrics.txt', 'w') as f:
     f.write(f'  Clinical Scar Burden: {clinician_scar_burden}%\n')
     f.write(f'  Absolute Mass Diff:     {mass_error:.2f} g\n')
     f.write(f'  Burden Difference:        {burden_error:.2f} percentage points\n')
-print(f'\nSaved validation metrics to {mesh_path}/validation_metrics.txt')
+logger.info(f'\nSaved validation metrics to {mesh_path}/validation_metrics.txt')
 
 #---------------------------------------------------------#
 # 10. Final Spatial Validation (Post-Stage 8)             #
 #---------------------------------------------------------#
-print('\n--- Stage 10: Final Spatial Validation (Mesh vs NIfTI) ---')
+logger.info('\n--- Stage 10: Final Spatial Validation (Mesh vs NIfTI) ---')
 
 def evaluate_mesh_tagging(msh_pts, msh_elems, target_element_mask, T_icp_full, ref_mask):
     '''
@@ -1005,7 +1011,7 @@ final_mapped_scar_mask = evaluate_mesh_tagging(
 )
 
 # 3. Map ENTIRE Mesh Myocardium Back
-print("  Mapping entire mesh myocardium back for visual context...")
+logger.info("  Mapping entire mesh myocardium back for visual context...")
 all_elems_mask = np.ones(len(msh_elems), dtype=bool)
 final_mapped_myo_mask = evaluate_mesh_tagging(
     msh_pts_full, msh_elems, all_elems_mask, T_icp_full, original_scar_mask
@@ -1015,10 +1021,10 @@ final_mapped_myo_mask = evaluate_mesh_tagging(
 final_dice = dice_coefficient(original_scar_mask, final_mapped_scar_mask)
 final_hd_95, final_hd_max = hausdorff_distance(original_scar_mask, final_mapped_scar_mask)
 
-print(f'\nFinal Mesh Tagging vs Original Clinical Mask:')
-print(f'  Dice Coefficient: {final_dice:.4f}')
-print(f'  Hausdorff HD-95:  {final_hd_95:.2f} mm')
-print(f'  Hausdorff HD-max: {final_hd_max:.2f} mm')
+logger.info(f'\nFinal Mesh Tagging vs Original Clinical Mask:')
+logger.info(f'  Dice Coefficient: {final_dice:.4f}')
+logger.info(f'  Hausdorff HD-95:  {final_hd_95:.2f} mm')
+logger.info(f'  Hausdorff HD-max: {final_hd_max:.2f} mm')
 
 
 # --- VISUALIZATION 1: OVERLAY ---

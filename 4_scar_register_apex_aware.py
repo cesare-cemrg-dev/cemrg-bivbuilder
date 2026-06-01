@@ -7,10 +7,15 @@ Adapts registration strategy based on myocardium size and slice position
 """
 
 import os
+import logging
 import nibabel as nib
 import numpy as np
 import matplotlib.pyplot as plt
 from scipy.ndimage import zoom
+
+from pycemrg.core.logs import setup_logging
+setup_logging()
+logger = logging.getLogger("ScarRegisterApexAware")
 
 from config import build_arg_parser, subject_from_args
 

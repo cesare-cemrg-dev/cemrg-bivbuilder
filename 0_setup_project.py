@@ -12,12 +12,17 @@ Examples:
     python 0_setup_project.py -p p7           # only ask for what's missing
     python 0_setup_project.py -p p7 --data-root ./data --non-interactive
 """
+import logging
 import argparse
 import shutil
 import sys
 from pathlib import Path
 
 import yaml
+
+from pycemrg.core.logs import setup_logging
+setup_logging()
+logger = logging.getLogger("SetupProject")
 
 ROOT = Path(__file__).resolve().parent
 TEMPLATE = ROOT / "config.example.yaml"
@@ -74,11 +79,11 @@ def main(argv=None) -> int:
     interactive = not args.non_interactive
 
     if not args.template.exists():
-        print(f"Template not found: {args.template}", file=sys.stderr)
+        logger.info(f"Template not found: {args.template}", file=sys.stderr)
         return 1
 
     if args.output.exists() and not args.force:
-        print(f"{args.output} already exists. Re-run with --force to overwrite.",
+        logger.info(f"{args.output} already exists. Re-run with --force to overwrite.",
               file=sys.stderr)
         return 1
 
@@ -87,9 +92,9 @@ def main(argv=None) -> int:
         cfg = yaml.safe_load(f) or {}
     cfg.setdefault("detection", {})
 
-    print(f"Setting up {args.output.name} from {args.template.name}.")
+    logger.info(f"Setting up {args.output.name} from {args.template.name}.")
     if interactive:
-        print("Press Enter to keep the bracketed default.\n")
+        logger.info("Press Enter to keep the bracketed default.\n")
 
     cfg["patient_id"] = _resolve(
         args.patient_id, cfg.get("patient_id"), interactive, "patient_id")
@@ -117,14 +122,14 @@ def main(argv=None) -> int:
         det["n_sd"] = float(det["n_sd"])
         det["min_scar_size"] = int(det["min_scar_size"])
     except (TypeError, ValueError) as e:
-        print(f"Invalid numeric value in detection params: {e}", file=sys.stderr)
+        logger.info(f"Invalid numeric value in detection params: {e}", file=sys.stderr)
         return 1
 
     with args.output.open("w") as f:
         yaml.safe_dump(cfg, f, sort_keys=False, default_flow_style=False)
 
-    print(f"\nWrote {args.output}.")
-    print("Next: drop your data under "
+    logger.info(f"\nWrote {args.output}.")
+    logger.info("Next: drop your data under "
           f"{cfg['data_root']}/{cfg['patient_id']}/ and run "
           "`python 1_extract_cvi42wsx_files.py`.")
     return 0

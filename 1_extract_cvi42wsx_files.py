@@ -10,6 +10,7 @@ Created on Mon Feb 10 08:57:45 2025
     This parser searches for dicom UIDs in the xml file, extract the contour
     point coordinates and save them in a pickle file for each image slice.
     """
+import logging
 import os
 import glob
 import pickle
@@ -17,6 +18,10 @@ import numpy as np
 from xml.dom import minidom
 
 from config import build_arg_parser, subject_from_args
+
+from pycemrg.core.logs import setup_logging
+setup_logging()
+logger = logging.getLogger("ExtractCVI42WSXFiles")
 
 
 def keepElementNodes(nodes):
@@ -75,7 +80,7 @@ def traverseNode(node, uid_contours):
 def parseFile(xml_name, output_dir):
     """ Parse a cvi42 xml file """
     dom = minidom.parse(xml_name)
-    #print((dom.ELEMENT_NODE.imag))
+    #logger.info((dom.ELEMENT_NODE.imag))
     uid_contours = {}
     traverseNode(dom, uid_contours)
 
@@ -89,12 +94,11 @@ def parseFile(xml_name, output_dir):
 def main(subj):
     cvi42wsx_dir = subj.paths.contours_dir
     pickle_root = subj.paths.pickle_dir
-    print(f"Extracting contours from {cvi42wsx_dir} to {pickle_root}")
-    print(os.listdir(cvi42wsx_dir))
+    logger.info(f"Extracting contours from {cvi42wsx_dir} to {pickle_root}")
+
     pathdata = glob.glob(os.path.join(str(cvi42wsx_dir), '*.cvi42wsx'))
     for i, pathfile in enumerate(pathdata):
-        print(i)
-        print(pathfile)
+        logger.info(f"Processing file {i + 1}/{len(pathdata)}")
         sp = os.path.basename(pathfile)
         output_dir = os.path.join(str(pickle_root), sp)
         os.makedirs(output_dir, exist_ok=True)
