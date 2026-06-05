@@ -96,6 +96,9 @@ def main(subj):
     pickle_root = subj.paths.pickle_dir
     logger.info(f"Extracting contours from {cvi42wsx_dir} to {pickle_root}")
 
+    if not cvi42wsx_dir.exists():
+        raise FileNotFoundError(f"CVI42 cvi42wsx directory not found: {cvi42wsx_dir}")
+
     pathdata = glob.glob(os.path.join(str(cvi42wsx_dir), '*.cvi42wsx'))
     for i, pathfile in enumerate(pathdata):
         logger.info(f"Processing file {i + 1}/{len(pathdata)}")
