@@ -12,6 +12,8 @@ specific machine.
 
 - Python 3.10+
 - `pip install -r requirements.txt`
+- `pip install -e .` — orchestrators in `scripts/` import the contract from
+  the `cemrg_bivbuilder` package.
 - External `meshtool` binary from a CARPentry install (script 5 only).
   The script sources `<carp_install_dir>/config.sh` automatically so
   `libngbase.so` and friends are on the runtime linker path — no need
@@ -21,7 +23,7 @@ specific machine.
 
 ```bash
 # 1. Generate config.yaml (interactive prompts; defaults from config.example.yaml).
-python 0_setup_project.py
+python scripts/0_setup_project.py
 
 # 2. Drop your inputs under <data_root>/<patient_id>/
 #    cvi42wsx/                          -> *.cvi42wsx workspace exports
@@ -33,15 +35,15 @@ python 0_setup_project.py
 # (e.g. `cvi42wsx_dirname: CMR_workspace_2021`).
 
 # 3. Run the pipeline. -c/--config is required.
-python 1_extract_cvi42wsx_files.py     -c config.yaml
-python 2_scar_detection_with_fallback.py -c config.yaml
-python 3_save_nifti.py                 -c config.yaml
-python 4_scar_register_apex_aware.py   -c config.yaml
-python 5_scar_to_mesh.py               -c config.yaml
+python scripts/1_extract_cvi42wsx_files.py     -c config.yaml
+python scripts/2_scar_detection_with_fallback.py -c config.yaml
+python scripts/3_save_nifti.py                 -c config.yaml
+python scripts/4_scar_register_apex_aware.py   -c config.yaml
+python scripts/5_scar_to_mesh.py               -c config.yaml
 ```
 
 The cine LVSA stack and the torso tet mesh are currently external
-inputs — see `.claude/legacy_fixed.md` §1.1 and §1.3 for the missing
+inputs — see `.claude/master_plan.md` §8 (legacy punch list, §1.1 and §1.3) for the missing
 pipeline steps.
 
 ## Configuration
@@ -51,7 +53,7 @@ Two layers, in order of precedence:
 1. **CLI flags** — every script accepts `-c/--config PATH` and
    `-p/--patient-id ID`. Script 2 also accepts `--method`, `--n-sd`,
    `--min-scar-size`, `--fallback-method`.
-2. **`config.yaml`** — written by `0_setup_project.py` from
+2. **`config.yaml`** — written by `scripts/0_setup_project.py` from
    `config.example.yaml`. The `SCAR_CONFIG` env var can point at a
    non-default location.
 
@@ -69,7 +71,7 @@ Required fields:
 `0_setup_project.py` is fully scriptable for batch use:
 
 ```bash
-python 0_setup_project.py \
+python scripts/0_setup_project.py \
   --patient-id p7 \
   --data-root ./data \
   --carp-install-dir /opt/CARPentry_ICL_latest \
@@ -81,7 +83,7 @@ Without `--non-interactive` it prompts for each field, using
 
 ## Subject contract
 
-`subject.py` defines the data contract every script reads. Two frozen
+`src/cemrg_bivbuilder/subject.py` defines the data contract every script reads. Two frozen
 dataclasses: `Subject` (constructor inputs) and `SubjectPaths` (every
 per-subject file path), exposed as `subj.paths`.
 
@@ -122,21 +124,21 @@ coordinate, apex-aware registration) and known gotchas.
 Run a different patient without editing `config.yaml`:
 
 ```bash
-python 1_extract_cvi42wsx_files.py -c config.yaml -p p9
+python scripts/1_extract_cvi42wsx_files.py -c config.yaml -p p9
 ```
 
 Override detection thresholding:
 
 ```bash
-python 2_scar_detection_with_fallback.py -c config.yaml --method fwhm --n-sd 4 --min-scar-size 10
+python scripts/2_scar_detection_with_fallback.py -c config.yaml --method fwhm --n-sd 4 --min-scar-size 10
 ```
 
 Point at a non-default config:
 
 ```bash
-python 4_scar_register_apex_aware.py -c configs/p9.yaml
+python scripts/4_scar_register_apex_aware.py -c configs/p9.yaml
 # or
-SCAR_CONFIG=configs/p9.yaml python 4_scar_register_apex_aware.py -c configs/p9.yaml
+SCAR_CONFIG=configs/p9.yaml python scripts/4_scar_register_apex_aware.py -c configs/p9.yaml
 ```
 
 Inspect the tagged mesh as VTK (manual step, not yet wired):
@@ -152,16 +154,20 @@ meshtool convert -imsh=LV_myo_scar -ifmt=carp_txt -ofmt=vtk \
 
 ```
 .
-├── 0_setup_project.py        # config bootstrapper
-├── 1_extract_cvi42wsx_files.py
-├── 2_scar_detection_with_fallback.py
-├── 3_save_nifti.py
-├── 4_scar_register_apex_aware.py
-├── 5_scar_to_mesh.py
-├── subject.py                # Subject + DetectionParams dataclasses
-├── config.py                 # YAML loader + argparse helpers
+├── scripts/                  # thin orchestrators (run these)
+│   ├── 0_setup_project.py        # config bootstrapper
+│   ├── 1_extract_cvi42wsx_files.py
+│   ├── 2_scar_detection_with_fallback.py
+│   ├── 3_save_nifti.py
+│   ├── 4_scar_register_apex_aware.py
+│   └── 5_scar_to_mesh.py
+├── src/cemrg_bivbuilder/      # installable package (pip install -e .)
+│   ├── subject.py                # Subject + DetectionParams dataclasses
+│   ├── config.py                 # YAML loader + argparse helpers
+│   └── constants.py              # interim label/tag ints
 ├── config.example.yaml       # template (checked in)
 ├── config.yaml               # generated, gitignored
+├── pyproject.toml
 ├── requirements.txt
 └── data/                     # sample data drop zone (gitignored)
 ```

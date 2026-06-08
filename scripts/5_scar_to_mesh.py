@@ -46,7 +46,8 @@ from pycemrg.core.logs import setup_logging
 setup_logging()
 logger = logging.getLogger("ScarToMesh")
 
-from config import build_arg_parser, subject_from_args
+from cemrg_bivbuilder.config import build_arg_parser, subject_from_args
+from cemrg_bivbuilder.constants import MYO_LABEL, SCAR_LABEL, SCAR_TAG
 
 __author__  = 'Shambhavi Malik'
 __date__    = '2026/04/01'
@@ -140,10 +141,6 @@ except Exception as e:
     logger.error(f'Error during mesh extraction: {e}')
     exit(1)
 
-
-MYO_LABEL  = 85
-SCAR_LABEL = 255
-SCAR_TAG   = 37
 
 # clinical 5SD
 clinician_scar_mass   = 59.84

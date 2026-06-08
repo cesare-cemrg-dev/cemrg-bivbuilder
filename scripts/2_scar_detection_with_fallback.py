@@ -19,7 +19,7 @@ from pycemrg.core.logs import setup_logging
 setup_logging()
 logger = logging.getLogger("ScarDetection")
 
-from config import (
+from cemrg_bivbuilder.config import (
     build_arg_parser,
     detection_params_from_args,
     subject_from_args,

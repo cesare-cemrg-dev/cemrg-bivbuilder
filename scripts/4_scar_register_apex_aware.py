@@ -17,7 +17,7 @@ from pycemrg.core.logs import setup_logging
 setup_logging()
 logger = logging.getLogger("ScarRegisterApexAware")
 
-from config import build_arg_parser, subject_from_args
+from cemrg_bivbuilder.config import build_arg_parser, subject_from_args
 
 try:
     import SimpleITK as sitk

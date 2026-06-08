@@ -9,9 +9,24 @@ from pathlib import Path
 
 import yaml
 
-from subject import DetectionParams, Subject
+from cemrg_bivbuilder.subject import DetectionParams, Subject
 
-DEFAULT_CONFIG = Path(__file__).resolve().parent / "config.yaml"
+
+def _find_repo_root() -> Path:
+    """Walk up from this module to the dir containing pyproject.toml.
+
+    config.py now lives inside the installed package, so the old
+    ``Path(__file__).parent / "config.yaml"`` would resolve inside src/.
+    Anchor the fallback on the project root instead. Only the SCAR_CONFIG
+    fallback uses this — ``--config`` is required, so it rarely fires.
+    """
+    for parent in Path(__file__).resolve().parents:
+        if (parent / "pyproject.toml").exists():
+            return parent
+    return Path.cwd()
+
+
+DEFAULT_CONFIG = _find_repo_root() / "config.yaml"
 
 _SUBJECT_LAYOUT_KEYS = (
     # subject-data dirnames
@@ -60,7 +75,7 @@ def _read(config_path: Path | None = None) -> dict:
     path = _config_path(config_path)
     if not path.exists():
         raise FileNotFoundError(
-            f"Config not found: {path}. Run `python 0_setup_project.py` "
+            f"Config not found: {path}. Run `python scripts/0_setup_project.py` "
             f"or copy config.example.yaml to config.yaml."
         )
     with path.open() as f:

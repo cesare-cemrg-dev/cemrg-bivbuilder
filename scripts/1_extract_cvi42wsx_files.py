@@ -17,7 +17,7 @@ import pickle
 import numpy as np
 from xml.dom import minidom
 
-from config import build_arg_parser, subject_from_args
+from cemrg_bivbuilder.config import build_arg_parser, subject_from_args
 
 from pycemrg.core.logs import setup_logging
 setup_logging()
