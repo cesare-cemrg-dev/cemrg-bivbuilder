@@ -4,12 +4,15 @@ Override config path with --config (or SCAR_CONFIG env var).
 Override patient_id with --patient-id.
 """
 import argparse
+import logging
 import os
 from pathlib import Path
 
 import yaml
 
-from cemrg_bivbuilder.subject import DetectionParams, Subject
+from cemrg_bivbuilder.subject import AnatomyParams, DetectionParams, Subject
+
+logger = logging.getLogger(__name__)
 
 
 def _find_repo_root() -> Path:
@@ -39,6 +42,12 @@ _SUBJECT_LAYOUT_KEYS = (
     "mesh_subdir",
     "torso_mesh_name",
     "lv_myo_name",
+    # anatomy-side layout (script 6)
+    "anatomy_dirname",
+    "anatomy_config_dirname",
+    "cine_sax_name",
+    "cine_lax2_name",
+    "cine_lax4_name",
     # filename templates
     "cine_stack_template",
     "volume_nifti_name",
@@ -82,16 +91,42 @@ def _read(config_path: Path | None = None) -> dict:
         return yaml.safe_load(f) or {}
 
 
+def _resolve_data_root(cfg: dict, config_dir: Path,
+                       override: Path | str | None = None) -> Path:
+    """Resolve ``data_root`` to an absolute path, with this precedence:
+
+    1. ``override`` (the ``--data-root`` CLI flag). Relative values resolve
+       against the *current working directory*.
+    2. ``data_root`` from the config. Absolute values are used as-is;
+       relative values resolve against the *config file's directory*, so a
+       config and its data can move together as a self-contained bundle.
+
+    Config *location* never constrains data *location*: pass an absolute
+    ``data_root`` (or ``--data-root``) to point a config anywhere at data
+    anywhere. ``~`` is expanded in every case.
+    """
+    if override is not None:
+        return Path(override).expanduser().resolve()
+    raw = cfg.get("data_root")
+    if raw is None:
+        raise ValueError(
+            "data_root not set in config and no --data-root override given."
+        )
+    # pathlib drops the left operand when the right is absolute, so an
+    # absolute (or ~-expanded) data_root passes through unchanged.
+    return (config_dir / Path(raw).expanduser()).resolve()
+
+
 def load_subject(patient_id: str | None = None,
-                 config_path: Path | None = None) -> Subject:
+                 config_path: Path | None = None,
+                 data_root_override: Path | str | None = None) -> Subject:
     cfg = _read(config_path)
     pid = patient_id or cfg.get("patient_id")
     if not pid:
         raise ValueError("patient_id not set in config and none passed in.")
 
     config_file = _config_path(config_path).resolve()
-    base_dir = config_file.parent
-    data_root = (base_dir / cfg["data_root"]).resolve()
+    data_root = _resolve_data_root(cfg, config_file.parent, data_root_override)
 
     # Runner config is optional here; script 5 fails loudly if neither is set.
     # carp_install_dir overrides meshtool_dir when both are present.
@@ -106,13 +141,30 @@ def load_subject(patient_id: str | None = None,
     overrides = {k: cfg[k] for k in _SUBJECT_LAYOUT_KEYS if k in cfg}
     if "reorder_stack" in cfg and cfg["reorder_stack"] is not None:
         overrides["reorder_stack"] = _validate_reorder_stack(cfg["reorder_stack"])
-    return Subject(
+    subject = Subject(
         patient_id=pid,
         data_root=data_root,
         config_file=config_file,
         **runner_cfg,
         **overrides,
     )
+
+    # Surface the resolved roots and fail early/clearly if the subject dir is
+    # missing, rather than letting a mis-anchored data_root fail many layers
+    # deep inside a script (e.g. "contours dir not found").
+    subject_dir = subject.paths.subject_dir
+    logger.info("Resolved data_root=%s", data_root)
+    logger.info("Resolved subject_dir=%s", subject_dir)
+    if not subject_dir.exists():
+        raise FileNotFoundError(
+            f"Subject directory does not exist: {subject_dir}\n"
+            f"  data_root  = {data_root}\n"
+            f"  patient_id = {pid}\n"
+            f"  config     = {config_file}\n"
+            "A relative 'data_root' resolves against the config file's "
+            "directory; use an absolute path or pass --data-root to override."
+        )
+    return subject
 
 
 def load_detection_params(config_path: Path | None = None) -> DetectionParams:
@@ -122,6 +174,17 @@ def load_detection_params(config_path: Path | None = None) -> DetectionParams:
         n_sd=float(det.get("n_sd", 3.0)),
         min_scar_size=int(det.get("min_scar_size", 5)),
         fallback_method=det.get("fallback_method", "nearest"),
+    )
+
+
+def load_anatomy_params(config_path: Path | None = None) -> AnatomyParams:
+    """Read the optional ``anatomy:`` block. Defaults match AnatomyParams."""
+    ana = _read(config_path).get("anatomy", {}) or {}
+    return AnatomyParams(
+        docker_image=ana.get("docker_image", "cemrg/cardio-form:0.3.0"),
+        device=ana.get("device", "cpu"),
+        use_gpu=bool(ana.get("use_gpu", False)),
+        merge_label4=bool(ana.get("merge_label4", True)),
     )
 
 
@@ -145,11 +208,41 @@ def build_arg_parser(description: str = "") -> argparse.ArgumentParser:
         default=None,
         help="Override the patient_id field in the config.",
     )
+    p.add_argument(
+        "-d", "--data-root",
+        type=Path,
+        default=None,
+        help="Override data_root from the config (highest precedence). "
+             "Relative paths resolve against the current working directory; "
+             "use this to drive subjects from a single master config.",
+    )
     return p
 
 
 def subject_from_args(args: argparse.Namespace) -> Subject:
-    return load_subject(patient_id=args.patient_id, config_path=args.config)
+    return load_subject(
+        patient_id=args.patient_id,
+        config_path=args.config,
+        data_root_override=getattr(args, "data_root", None),
+    )
+
+
+def anatomy_params_from_args(args: argparse.Namespace) -> AnatomyParams:
+    """Honour --device/--gpu/--no-merge-label4 overrides over the config block."""
+    base = load_anatomy_params(config_path=args.config)
+    device = getattr(args, "device", None) or base.device
+    use_gpu = base.use_gpu or bool(getattr(args, "gpu", False))
+    if use_gpu and device == "cpu":
+        device = "cuda"
+    merge_label4 = base.merge_label4
+    if getattr(args, "no_merge_label4", False):
+        merge_label4 = False
+    return AnatomyParams(
+        docker_image=base.docker_image,
+        device=device,
+        use_gpu=use_gpu,
+        merge_label4=merge_label4,
+    )
 
 
 def detection_params_from_args(args: argparse.Namespace) -> DetectionParams:

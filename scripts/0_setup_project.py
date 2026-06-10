@@ -24,8 +24,8 @@ setup_logging()
 logger = logging.getLogger("SetupProject")
 
 ROOT = Path(__file__).resolve().parent
-TEMPLATE = ROOT / "config.example.yaml"
-TARGET = ROOT / "config.yaml"
+TEMPLATE = ROOT.parent / "config.example.yaml"
+TARGET = ROOT.parent / "config.yaml"
 
 
 def _prompt(label: str, default):
@@ -150,7 +150,7 @@ def main(argv=None) -> int:
     logger.info(f"\nWrote {args.output}.")
     logger.info("Next: drop your data under "
           f"{cfg['data_root']}/{cfg['patient_id']}/ and run "
-          "`python 1_extract_cvi42wsx_files.py`.")
+          "`python scripts/1_extract_cvi42wsx_files.py`.")
     return 0
 
 

@@ -77,6 +77,16 @@ class SubjectPaths:
     lv_myo_scar_elem: Path             # <output_mesh_dir>/LV_myo_scar.elem
     torso_scar_elem: Path              # <output_mesh_dir>/torso_scar.elem
 
+    # 06 anatomy segmentation + refinement (script 6)
+    anatomy_dir: Path                  # <subject_dir>/<anatomy_dirname>/
+    anatomy_config_dir: Path           # <config_dir>/<anatomy_config_dirname>/
+    cine_sax: Path                     # <anatomy_dir>/<cine_sax_name>   (user-dropped)
+    cine_lax2: Path                    # <anatomy_dir>/<cine_lax2_name>  (user-dropped)
+    cine_lax4: Path                    # <anatomy_dir>/<cine_lax4_name>  (user-dropped)
+    seg_whole_heart: Path              # <anatomy_dir>/<id>_whole_heart_segmentation.nii.gz
+    seg_whole_heart_label4_handled: Path  # <anatomy_dir>/<id>_whole_heart_label4_handled.nii.gz
+    seg_anatomy_refined: Path          # <anatomy_dir>/<id>_anatomy_refined.nii.gz  (mesh-ready)
+
 
 # --------------------------------------------------------------------- #
 # Subject                                                                #
@@ -126,6 +136,15 @@ class Subject:
     torso_mesh_name: str = "torso_tet"
     lv_myo_name: str = "LV_myo"
 
+    # Layout overrides -- anatomy side (script 6)
+    anatomy_dirname: str = "anatomy"           # <subject_dir>/<anatomy_dirname>/
+    anatomy_config_dirname: str = "anatomy"    # <config_dir>/<anatomy_config_dirname>/
+    # CINE input filenames default to CardioForm's glob-friendly names so both
+    # explicit -sax/-ch2/-ch4 and --input-dir discovery resolve them.
+    cine_sax_name: str = "CINE_image_SAX.nii.gz"
+    cine_lax2_name: str = "CINE_image_CH2.nii.gz"
+    cine_lax4_name: str = "CINE_image_CH4.nii.gz"
+
     # Filename templates
     cine_stack_template: str = "Patient-{patient_id}-LVSA-stack.nii.gz"
     volume_nifti_name: str = "volume.nii.gz"
@@ -147,13 +166,15 @@ class Subject:
         output_dir = subject_dir / self.output_dirname
         mesh_dir = subject_dir / self.mesh_subdir
         cine_stack_name = self.cine_stack_template.format(patient_id=self.patient_id)
+        anatomy_dir = subject_dir / self.anatomy_dirname
+        config_dir = self.data_root / self.config_dirname
 
         return SubjectPaths(
             patient_id=self.patient_id,
             root=self.data_root,
             subject_dir=subject_dir,
             config_file=self.config_file,
-            config_dir=self.data_root / self.config_dirname,
+            config_dir=config_dir,
             dicom_dir=subject_dir / self.dicom_dirname,
             contours_dir=subject_dir / self.cvi42wsx_dirname,
             pickle_dir=subject_dir / self.pickle_dirname,
@@ -171,6 +192,20 @@ class Subject:
             lv_myo_mesh_base=mesh_dir / self.lv_myo_name,
             lv_myo_scar_elem=mesh_dir / f"{self.lv_myo_name}_scar.elem",
             torso_scar_elem=mesh_dir / f"{self.torso_mesh_name}_scar.elem",
+            anatomy_dir=anatomy_dir,
+            anatomy_config_dir=config_dir / self.anatomy_config_dirname,
+            cine_sax=anatomy_dir / self.cine_sax_name,
+            cine_lax2=anatomy_dir / self.cine_lax2_name,
+            cine_lax4=anatomy_dir / self.cine_lax4_name,
+            seg_whole_heart=(
+                anatomy_dir / f"{self.patient_id}_whole_heart_segmentation.nii.gz"
+            ),
+            seg_whole_heart_label4_handled=(
+                anatomy_dir / f"{self.patient_id}_whole_heart_label4_handled.nii.gz"
+            ),
+            seg_anatomy_refined=(
+                anatomy_dir / f"{self.patient_id}_anatomy_refined.nii.gz"
+            ),
         )
 
     # System-config accessor.  Lives on Subject (not SubjectPaths) so it's
@@ -201,11 +236,29 @@ class DetectionParams:
 
 
 # --------------------------------------------------------------------- #
+# Anatomy params (script 6)                                              #
+# --------------------------------------------------------------------- #
+@dataclass(frozen=True)
+class AnatomyParams:
+    """Run-knobs for anatomy segmentation + refinement (script 6).
+
+    ``device``/``use_gpu`` drive the CardioForm Docker call; ``merge_label4``
+    drives the refinement's label-4 (MYO septum) handling.
+    """
+
+    docker_image: str = "cemrg/cardio-form:0.3.0"
+    device: str = "cpu"                # "cpu" | "cuda" | "auto"
+    use_gpu: bool = False              # adds --gpus=all (requires a GPU image)
+    merge_label4: bool = True          # True: merge label 4 into RV BP; else drop
+
+
+# --------------------------------------------------------------------- #
 # Helpers (module-level so Subject stays pure)                           #
 # --------------------------------------------------------------------- #
 _DATA_DIRS_TO_CREATE = (
     "contours_dir", "dicom_dir", "pickle_dir",
     "output_dir", "output_images_dir", "output_masks_dir", "output_viz_dir",
+    "anatomy_dir",
 )
 
 

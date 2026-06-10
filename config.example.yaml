@@ -2,6 +2,17 @@
 # Override the path of this file with the SCAR_CONFIG env var.
 
 patient_id: p5
+
+# data_root is the parent of the subject folders: subject_dir = data_root/<patient_id>.
+#   - A relative value resolves against THIS config file's directory (so a
+#     config + its data move together). With this file at the repo root,
+#     ./data means <repo>/data, and the subject is <repo>/data/<patient_id>.
+#   - An absolute value (or one with ~) is used as-is, so a master config can
+#     live anywhere and point at data anywhere.
+#   - Override per run with `--data-root PATH` (relative to the CWD; highest
+#     precedence) to drive many subjects from one master config.
+# NB: if you keep this config INSIDE the subject folder, data_root must point
+# at the parent, i.e. `data_root: ..` (or an absolute path / --data-root).
 data_root: ./data
 
 # meshtool location (script 5 only). Provide ONE of the following; script 5
@@ -31,6 +42,14 @@ meshtool_dir: /opt/meshtool/bin
 # torso_mesh_name: torso_tet
 # lv_myo_name: LV_myo
 #
+# Anatomy-side layout (script 6):
+# anatomy_dirname: anatomy            # <subject>/anatomy/ (inputs + outputs)
+# anatomy_config_dirname: anatomy     # <data_root>/config/anatomy/ (refinement config)
+# CINE input filenames (drop these three NIfTIs into <subject>/anatomy/):
+# cine_sax_name: CINE_image_SAX.nii.gz
+# cine_lax2_name: CINE_image_CH2.nii.gz
+# cine_lax4_name: CINE_image_CH4.nii.gz
+#
 # Filename templates / names:
 # cine_stack_template: "Patient-{patient_id}-LVSA-stack.nii.gz"
 # volume_nifti_name: volume.nii.gz
@@ -48,3 +67,10 @@ detection:
   n_sd: 3
   min_scar_size: 5
   fallback_method: nearest
+
+# Anatomy segmentation + refinement (script 6). All optional; defaults shown.
+anatomy:
+  docker_image: cemrg/cardio-form:0.3.0
+  device: cpu            # "cpu" | "cuda" | "auto"  (CLI --device / --gpu override)
+  use_gpu: false         # true adds --gpus=all (requires a GPU image you build)
+  merge_label4: true     # true: merge CardioForm label 4 into RV blood pool; false: drop

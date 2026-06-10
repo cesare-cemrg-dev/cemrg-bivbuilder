@@ -1,0 +1,25 @@
+# CardioForm source-label registry for anatomy refinement (script 6, Stage B).
+#
+# This is the SOURCE side of the LabelMapper used during refinement. The mapper
+# matches labels BY NAME against the scaffolded target `labels.yaml` and emits a
+# {source_int -> target_int} remap. So the *names* here must match the names in
+# the generated <config_dir>/anatomy/labels.yaml exactly; the *integers* are
+# CardioForm 0.3.0's whole-heart output values.
+#
+# CardioForm output (from its own labels.yaml):
+#   LV_myo=1  LV_bp=2  RV_bp=3  MYO_septum=4  LA_bp=5  RA_bp=6  Ao=7  PA=8
+#
+# MYO_septum (label 4) is intentionally absent: script 6 resolves it BEFORE this
+# remap (merge into RV blood pool, or drop) per AnatomyParams.merge_label4, so by
+# the time the mapper runs the image carries only {1,2,3,5,6,7,8}.
+#
+# Copy to <data_root>/config/anatomy/anatomy_labels.yaml and adjust if your
+# CardioForm version changes its label integers.
+labels:
+  LV_myo_label: 1    # CardioForm LV_myo
+  LV_BP_label: 2     # CardioForm LV_bp
+  RV_BP_label: 3     # CardioForm RV_bp (MYO_septum merged here when merge_label4)
+  LA_BP_label: 5     # CardioForm LA_bp
+  RA_BP_label: 6     # CardioForm RA_bp
+  Ao_BP_label: 7     # CardioForm Ao
+  PArt_BP_label: 8   # CardioForm PA

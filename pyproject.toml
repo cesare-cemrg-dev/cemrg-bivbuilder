@@ -22,6 +22,7 @@ dependencies = [
     "pyyaml",
     "pycemrg",
     "pycemrg-model-creation",
+    "pycemrg-image-analysis",
 ]
 
 [project.urls]
