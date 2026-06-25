@@ -22,6 +22,7 @@ Config: the refinement reads a bundle under ``<data_root>/config/anatomy/``
 ``--scaffold-config``, plus a hand-authored ``anatomy_labels.yaml`` — copy it
 from ``config/anatomy_labels.example.yaml``).
 """
+
 import argparse
 import json
 import logging
@@ -30,6 +31,7 @@ from pathlib import Path
 from typing import Any
 
 from pycemrg.core.logs import setup_logging
+
 setup_logging()
 logger = logging.getLogger("SegmentAnatomy")
 
@@ -79,9 +81,9 @@ _REQUIRED_FINAL_LABELS = [
     "PV_label",
 ]
 
-_ANATOMY_LABELS_FILE = "anatomy_labels.yaml"   # CardioForm source registry (authored)
-_TARGET_LABELS_FILE = "labels.yaml"            # refinement target (scaffolded)
-_PARAMETERS_FILE = "parameters.json"           # refinement params (scaffolded)
+_ANATOMY_LABELS_FILE = "anatomy_labels.yaml"  # CardioForm source registry (authored)
+_TARGET_LABELS_FILE = "labels.yaml"  # refinement target (scaffolded)
+_PARAMETERS_FILE = "parameters.json"  # refinement params (scaffolded)
 
 
 # --------------------------------------------------------------------- #
@@ -149,10 +151,15 @@ def run_cardioform(subj: Subject, params: AnatomyParams, force: bool = False) ->
         return f"/data/{p.relative_to(subject_root)}"
 
     cmd = [
-        "docker", "run", "--rm",
-        "--user", f"{os.getuid()}:{os.getgid()}",
-        "-v", f"{subject_root}:/data",
-        "-v", f"{cache_dir}:/.cache/cardio_form",
+        "docker",
+        "run",
+        "--rm",
+        "--user",
+        f"{os.getuid()}:{os.getgid()}",
+        "-v",
+        f"{subject_root}:/data",
+        "-v",
+        f"{cache_dir}:/.cache/cardio_form",
     ]
     if params.use_gpu:
         cmd.append("--gpus=all")
@@ -161,13 +168,19 @@ def run_cardioform(subj: Subject, params: AnatomyParams, force: bool = False) ->
     for flag, path in inputs.items():
         cmd += [flag, container_path(path)]
     cmd += [
-        "--output-dir", container_path(subj.paths.anatomy_dir),
-        "--output-prefix", subj.patient_id,
-        "--device", params.device,
+        "--output-dir",
+        container_path(subj.paths.anatomy_dir),
+        "--output-prefix",
+        subj.patient_id,
+        "--device",
+        params.device,
     ]
 
-    logger.info("Stage A: CardioForm full_pipeline (device=%s, gpu=%s)",
-                params.device, params.use_gpu)
+    logger.info(
+        "Stage A: CardioForm full_pipeline (device=%s, gpu=%s)",
+        params.device,
+        params.use_gpu,
+    )
     CommandRunner(logger=logger).run(cmd, expected_outputs=[out])
     logger.info("Stage A done: %s", out.name)
 
@@ -255,9 +268,13 @@ def run_refinement(subj: Subject, params: AnatomyParams, force: bool = False) ->
     with (cfg_dir / _PARAMETERS_FILE).open() as f:
         parameters = json.load(f)
 
-    mapping = LabelMapper(source=source_labels, target=target_labels).get_source_to_target_mapping()
+    mapping = LabelMapper(
+        source=source_labels, target=target_labels
+    ).get_source_to_target_mapping()
     logger.info("CardioForm -> refinement label remap: %s", mapping)
-    working = relabel_image(load_image(subj.paths.seg_whole_heart_label4_handled), mapping)
+    working = relabel_image(
+        load_image(subj.paths.seg_whole_heart_label4_handled), mapping
+    )
 
     labels_out_dir = subj.paths.anatomy_dir / "labels"
     labels_out_dir.mkdir(parents=True, exist_ok=True)
@@ -278,10 +295,15 @@ def run_refinement(subj: Subject, params: AnatomyParams, force: bool = False) ->
     for step in create_steps:
         smap = _load_semantic_map(cfg_dir, step.component_name, MyocardiumSemanticRole)
         source_name = smap[MyocardiumSemanticRole.SOURCE_BLOOD_POOL_NAME]
-        ok, missing = check_required_labels(working, {target_labels.get_value(source_name)})
+        ok, missing = check_required_labels(
+            working, {target_labels.get_value(source_name)}
+        )
         if not ok:
-            logger.warning("  Skipping '%s': missing label(s) %s",
-                           step.component_name, [target_labels.get_name(v) for v in missing])
+            logger.warning(
+                "  Skipping '%s': missing label(s) %s",
+                step.component_name,
+                [target_labels.get_name(v) for v in missing],
+            )
             continue
         logger.info("  Creating: %s", step.component_name)
         working = myo_logic.create_from_semantic_map(
@@ -302,8 +324,11 @@ def run_refinement(subj: Subject, params: AnatomyParams, force: bool = False) ->
         }
         ok, missing = check_required_labels(working, required)
         if not ok:
-            logger.warning("  Skipping '%s': missing label(s) %s",
-                           step.component_name, [target_labels.get_name(v) for v in missing])
+            logger.warning(
+                "  Skipping '%s': missing label(s) %s",
+                step.component_name,
+                [target_labels.get_name(v) for v in missing],
+            )
             continue
         logger.info("  Creating: %s", step.component_name)
         builder.update_input_image(working)
@@ -316,8 +341,10 @@ def run_refinement(subj: Subject, params: AnatomyParams, force: bool = False) ->
     if ok:
         logger.info("Final label validation passed (all required labels present).")
     else:
-        logger.warning("Refined segmentation incomplete; missing: %s. Saving partial.",
-                        [target_labels.get_name(v) for v in missing])
+        logger.warning(
+            "Refined segmentation incomplete; missing: %s. Saving partial.",
+            [target_labels.get_name(v) for v in missing],
+        )
 
     working = keep_labels_by_name(
         image=working,
@@ -345,18 +372,36 @@ if __name__ == "__main__":
         "Segment whole-heart anatomy (CardioForm/Docker) and refine into a "
         "mesh-ready biventricular label map."
     )
-    parser.add_argument("--force", action="store_true",
-                        help="Re-run a stage even if its output exists.")
-    parser.add_argument("--scaffold-config", action="store_true",
-                        help="Generate/refresh the refinement config bundle and exit.")
-    parser.add_argument("--stage", choices=["all", "segment", "refine"], default="all",
-                        help="Run only a subset of the pipeline (default: all).")
-    parser.add_argument("--device", choices=["cpu", "cuda", "auto"], default=None,
-                        help="CardioForm device (overrides config).")
-    parser.add_argument("--gpu", action="store_true",
-                        help="Use the GPU CardioForm image (adds --gpus=all).")
-    parser.add_argument("--no-merge-label4", action="store_true",
-                        help="Drop CardioForm label 4 instead of merging it into RV BP.")
+    parser.add_argument(
+        "--force", action="store_true", help="Re-run a stage even if its output exists."
+    )
+    parser.add_argument(
+        "--scaffold-config",
+        action="store_true",
+        help="Generate/refresh the refinement config bundle and exit.",
+    )
+    parser.add_argument(
+        "--stage",
+        choices=["all", "segment", "refine"],
+        default="all",
+        help="Run only a subset of the pipeline (default: all).",
+    )
+    parser.add_argument(
+        "--device",
+        choices=["cpu", "cuda", "auto"],
+        default=None,
+        help="CardioForm device (overrides config).",
+    )
+    parser.add_argument(
+        "--gpu",
+        action="store_true",
+        help="Use the GPU CardioForm image (adds --gpus=all).",
+    )
+    parser.add_argument(
+        "--no-merge-label4",
+        action="store_true",
+        help="Drop CardioForm label 4 instead of merging it into RV BP.",
+    )
     args = parser.parse_args()
 
     subj = subject_from_args(args)
