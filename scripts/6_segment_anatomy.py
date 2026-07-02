@@ -65,6 +65,9 @@ from cemrg_bivbuilder.config import (
 )
 from cemrg_bivbuilder.subject import AnatomyParams, Subject, create_workspace
 
+from cemrg_bivbuilder.io import load_nib_image, save_nib_image
+from cemrg_bivbuilder.core import flip_content
+
 _RECIPE_NAME = "biventricular_basic"
 
 # Labels that must be present in the refined segmentation for meshing to proceed.
@@ -360,6 +363,10 @@ def run_refinement(subj: Subject, params: AnatomyParams, force: bool = False) ->
 # --------------------------------------------------------------------- #
 def main(subj: Subject, params: AnatomyParams, stage: str, force: bool) -> None:
     create_workspace(subj)  # ensures anatomy_dir exists
+    if subj.flip_sax : 
+        flipped = flip_content(load_nib_image(subj.paths.cine_sax), axis=2)
+        save_nib_image(flipped, subj.paths.cine_sax, force=force)
+
     if stage in ("all", "segment"):
         run_cardioform(subj, params, force=force)
     if stage in ("all", "refine"):

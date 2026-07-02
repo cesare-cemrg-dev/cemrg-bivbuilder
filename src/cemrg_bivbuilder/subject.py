@@ -52,6 +52,16 @@ class SubjectPaths:
     dicom_dir: Path                    # <subject_dir>/<dicom_dirname>/
     contours_dir: Path                 # <subject_dir>/<cvi42wsx_dirname>/  (CVI42 workspace)
 
+    # 06 anatomy segmentation + refinement (script 6)
+    anatomy_dir: Path                  # <subject_dir>/<anatomy_dirname>/
+    anatomy_config_dir: Path           # <config_dir>/<anatomy_config_dirname>/
+    cine_sax: Path                     # <anatomy_dir>/<cine_sax_name>   (user-dropped)
+    cine_lax2: Path                    # <anatomy_dir>/<cine_lax2_name>  (user-dropped)
+    cine_lax4: Path                    # <anatomy_dir>/<cine_lax4_name>  (user-dropped)
+    seg_whole_heart: Path              # <anatomy_dir>/<id>_whole_heart_segmentation.nii.gz
+    seg_whole_heart_label4_handled: Path  # <anatomy_dir>/<id>_whole_heart_label4_handled.nii.gz
+    seg_anatomy_refined: Path          # <anatomy_dir>/<id>_anatomy_refined.nii.gz  (mesh-ready)
+
     # 01 Output (script 1)
     pickle_dir: Path                   # <subject_dir>/SAX_data_AA/<wsx-name>/<UID>.pickle
 
@@ -77,15 +87,6 @@ class SubjectPaths:
     lv_myo_scar_elem: Path             # <output_mesh_dir>/LV_myo_scar.elem
     torso_scar_elem: Path              # <output_mesh_dir>/torso_scar.elem
 
-    # 06 anatomy segmentation + refinement (script 6)
-    anatomy_dir: Path                  # <subject_dir>/<anatomy_dirname>/
-    anatomy_config_dir: Path           # <config_dir>/<anatomy_config_dirname>/
-    cine_sax: Path                     # <anatomy_dir>/<cine_sax_name>   (user-dropped)
-    cine_lax2: Path                    # <anatomy_dir>/<cine_lax2_name>  (user-dropped)
-    cine_lax4: Path                    # <anatomy_dir>/<cine_lax4_name>  (user-dropped)
-    seg_whole_heart: Path              # <anatomy_dir>/<id>_whole_heart_segmentation.nii.gz
-    seg_whole_heart_label4_handled: Path  # <anatomy_dir>/<id>_whole_heart_label4_handled.nii.gz
-    seg_anatomy_refined: Path          # <anatomy_dir>/<id>_anatomy_refined.nii.gz  (mesh-ready)
 
 
 # --------------------------------------------------------------------- #
@@ -116,6 +117,7 @@ class Subject:
     patient_id: str
     data_root: Path
     config_file: Path                  # provenance: which config.yaml built this
+    flip_sax: bool = False                 # SAX stack is upside-down 
 
     # Runner / system config (transitional). Both optional; only script 5
     # needs a meshtool, and it fails loudly there if neither is set.
