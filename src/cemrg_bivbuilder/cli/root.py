@@ -1,0 +1,409 @@
+"""``bivbuilder`` — cross-cutting commands: config / status / labels.
+
+Terminal-first config management (so you never open an IDE to complete a
+config), plus discoverability tools (what a mode assumes, what your data has).
+"""
+from __future__ import annotations
+
+import re
+import shutil
+from pathlib import Path
+
+import click
+from pycemrg.core.logs import setup_logging
+
+from cemrg_bivbuilder.config import (
+    SUBJECT_FILE,
+    discover_config_path,
+    get_config_value,
+    load_subject,
+    load_subject_cli,
+    read_config,
+    read_subject_overlay,
+    repo_template,
+    resolve_config_path,
+    set_config_value,
+    write_config,
+)
+from cemrg_bivbuilder.subject import create_workspace
+from cemrg_bivbuilder import registry
+from cemrg_bivbuilder.pipeline import labels as labels_lib
+
+
+@click.group()
+def cli() -> None:
+    """cemrg-bivbuilder — cross-cutting config, status, and label tools."""
+    setup_logging()
+
+
+# --------------------------------------------------------------------- #
+# config                                                                 #
+# --------------------------------------------------------------------- #
+@cli.group()
+def config() -> None:
+    """Manage config.yaml from the terminal (init / show / get / set / validate)."""
+
+
+def _inject_scalar(text: str, key: str, value) -> str:
+    """Set a top-level scalar in rendered scaffold text, keeping its comment.
+
+    Uncomments the line if it was optional/commented. Used by ``config init`` to
+    apply -p/-d without losing the inline help comments.
+    """
+    pattern = re.compile(rf"^(?:#\s*)?{re.escape(key)}:[^#\n]*(#.*)?$", re.M)
+
+    def repl(match: re.Match) -> str:
+        comment = match.group(1) or ""
+        sep = "   " if comment else ""
+        return f"{key}: {registry._scalar(value)}{sep}{comment}".rstrip()
+
+    new_text, n = pattern.subn(repl, text, count=1)
+    return new_text if n else text
+
+
+_ANATOMY_LABELS_FILE = "anatomy_labels.yaml"
+_ANATOMY_LABELS_TEMPLATE = "anatomy_labels.example.yaml"
+
+
+def _seed_anatomy_labels(anatomy_config_dir: Path) -> None:
+    """Seed the project's CardioForm label registry from the shipped template.
+
+    This is the one anatomy-config file that cannot be auto-generated (the rest
+    of the bundle is scaffolded by ImageAnalysisScaffolder), so shipping a
+    version-pinned default is what removes the hand-authoring step. Never
+    clobbers: the registry is edited when a CardioForm version changes labels.
+    """
+    target = anatomy_config_dir / _ANATOMY_LABELS_FILE
+    if target.exists():
+        click.echo(f"  anatomy_labels.yaml exists, keeping it: {target}")
+        return
+    template = repo_template(_ANATOMY_LABELS_TEMPLATE)
+    if template is None:
+        click.echo(f"  anatomy_labels.yaml NOT seeded (no template found); "
+                   f"copy config/{_ANATOMY_LABELS_TEMPLATE} to {target}")
+        return
+    anatomy_config_dir.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(template, target)
+    click.echo(f"  Wrote {target}   (CardioForm 0.3.0 labels; edit if yours differ)")
+
+
+@config.command("init")
+@click.option("-r", "--root", type=click.Path(path_type=Path), default=None,
+              help="Data folder holding config.yaml + the subject folders "
+                   "(default: CWD).")
+@click.option("-o", "--output", type=click.Path(path_type=Path), default=None,
+              help="Explicit config path (overrides --root/config.yaml).")
+@click.option("-p", "--patient-id", default=None,
+              help="Scaffold this subject's folder tree (repeatable across runs).")
+@click.option("-d", "--data-root", "data_root", default=None,
+              help="Point data_root somewhere other than the config's own folder "
+                   "(rare; default '.').")
+@click.option("-f", "--force", is_flag=True,
+              help="Rewrite config.yaml even if it exists.")
+def config_init(root, output, patient_id, data_root, force) -> None:
+    """Create the shared config.yaml and (with -p) scaffold a subject's folders.
+
+    Safe to run once per subject in a loop: the config is written on the first
+    call and left alone afterwards, while -p scaffolds each subject in turn.
+    """
+    target = Path(output) if output else (Path(root) if root else Path.cwd()) / "config.yaml"
+    target = target.expanduser()
+
+    if target.exists() and not force:
+        # Idempotent on purpose: looping `config init -p <id>` over a subject
+        # list must not fail once the shared config exists.
+        click.echo(f"Config exists, keeping it: {target}")
+    else:
+        text = registry.render_config_yaml()
+        # NB: -p is not seeded as patient_id — it selects which subject to
+        # scaffold. Baking the first looped id in as the project default would
+        # be arbitrary; -p selects the subject at run time instead.
+        if data_root is not None:
+            text = _inject_scalar(text, "data_root", data_root)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text)
+        click.echo(f"Wrote {target}")
+        click.echo("Shared by every subject under data_root; pick one per run "
+                   "with -p. Complete keys with `bivbuilder config set KEY VALUE`.")
+
+    # Project-level anatomy config. config_dir does not depend on the subject,
+    # so a placeholder id is fine when -p is absent — we only read
+    # paths.anatomy_config_dir, and deriving it via Subject keeps the layout
+    # logic in one place.
+    probe = load_subject(patient_id=patient_id or "_", config_path=target,
+                         require_exists=False)
+    _seed_anatomy_labels(probe.paths.anatomy_config_dir)
+
+    if patient_id is None:
+        return
+
+    # Build the Subject without requiring the tree to exist — we're creating it.
+    subj = load_subject(patient_id=patient_id, config_path=target,
+                        require_exists=False)
+    create_workspace(subj)
+    click.echo(f"Scaffolded subject tree: {subj.paths.subject_dir}")
+
+    # Per-subject overrides. Never clobbered (not even by --force): it holds
+    # hand-set facts like flip_sax that would be painful to lose.
+    subject_file = subj.paths.subject_dir / SUBJECT_FILE
+    if subject_file.exists():
+        click.echo(f"  subject.yaml exists, keeping it: {subject_file}")
+    else:
+        subject_file.write_text(registry.render_subject_yaml())
+        click.echo(f"  Wrote {subject_file}")
+
+
+@config.command("show")
+@click.option("-r", "--root", type=click.Path(path_type=Path), default=None)
+@click.option("-c", "--config", "config_path", type=click.Path(path_type=Path),
+              default=None)
+@click.option("-p", "--patient-id", default=None,
+              help="Also show this subject's subject.yaml overlay.")
+def config_show(root, config_path, patient_id) -> None:
+    """Print the config file (with its comments) that discovery resolves to.
+
+    With -p, also prints that subject's subject.yaml — the two scopes that
+    together decide what a run for that subject actually sees.
+    """
+    path = resolve_config_path(config_path, root)
+    click.echo(f"# project: {path}")
+    click.echo(path.read_text().rstrip())
+
+    if not patient_id:
+        return
+    subject_file = _subject_file(config_path, root, patient_id)
+    click.echo("")
+    if subject_file.exists():
+        click.echo(f"# subject: {subject_file}")
+        click.echo(subject_file.read_text().rstrip())
+    else:
+        click.echo(f"# subject: {subject_file}  (none — project defaults apply)")
+
+
+def _subject_file(config_path, root, patient_id: str) -> Path:
+    """Path to a subject's subject.yaml (tree need not exist yet)."""
+    subj = load_subject(patient_id=patient_id,
+                        config_path=resolve_config_path(config_path, root),
+                        require_exists=False)
+    return subj.paths.subject_dir / SUBJECT_FILE
+
+
+@config.command("get")
+@click.argument("key")
+@click.option("-r", "--root", type=click.Path(path_type=Path), default=None)
+@click.option("-c", "--config", "config_path", type=click.Path(path_type=Path),
+              default=None)
+@click.option("-p", "--patient-id", default=None,
+              help="Read as this subject sees it (subject.yaml over config.yaml).")
+def config_get(key, root, config_path, patient_id) -> None:
+    """Read one value by dotted key, e.g. `config get anatomy.device`.
+
+    With -p, reports the *effective* value for that subject: the shared config
+    with the subject's subject.yaml overlaid.
+    """
+    cfg = read_config(resolve_config_path(config_path, root))
+    if patient_id:
+        subject_dir = _subject_file(config_path, root, patient_id).parent
+        cfg = {**cfg, **read_subject_overlay(subject_dir)}
+    try:
+        click.echo(get_config_value(cfg, key))
+    except KeyError:
+        raise click.ClickException(f"key not set: {key}")
+
+
+@config.command("set")
+@click.argument("key")
+@click.argument("value")
+@click.option("-r", "--root", type=click.Path(path_type=Path), default=None)
+@click.option("-c", "--config", "config_path", type=click.Path(path_type=Path),
+              default=None)
+@click.option("-p", "--patient-id", default=None,
+              help="Write to this subject's subject.yaml instead of the shared config.")
+def config_set(key, value, root, config_path, patient_id) -> None:
+    """Set one value by dotted key, e.g. `config set anatomy.use_gpu true`.
+
+    Without -p this edits the shared config.yaml. With -p it edits that
+    subject's subject.yaml — the right home for per-subject knobs like
+    `config set flip_sax true -p <id>`.
+
+    Note: rewrites via YAML dump, so inline scaffold comments are dropped on
+    first write (structure/values are preserved).
+    """
+    if patient_id:
+        path = _subject_file(config_path, root, patient_id)
+        cfg = read_config(path) if path.exists() else {}
+    else:
+        path = resolve_config_path(config_path, root)
+        cfg = read_config(path)
+    set_config_value(cfg, key, value)
+    write_config(path, cfg)
+    click.echo(f"{key} = {get_config_value(cfg, key)}   ({path})")
+
+
+@config.command("validate")
+@click.option("-m", "--mode", default=None,
+              help="Check one mode as 'arm:mode' (e.g. anatomy:segment); "
+                   "default checks all modes.")
+@click.option("-r", "--root", type=click.Path(path_type=Path), default=None)
+@click.option("-c", "--config", "config_path", type=click.Path(path_type=Path),
+              default=None)
+def config_validate(mode, root, config_path) -> None:
+    """Report required config keys missing for a mode (or every mode)."""
+    cfg = read_config(resolve_config_path(config_path, root))
+    if mode:
+        arm, _, name = mode.partition(":")
+        targets = [(arm, name)]
+    else:
+        targets = list(registry.MODE_KEYS)
+
+    problems = False
+    for arm, name in targets:
+        try:
+            missing = registry.missing_required(cfg, arm, name)
+        except KeyError:
+            raise click.ClickException(f"unknown mode: {arm}:{name}")
+        if missing:
+            problems = True
+            click.echo(f"{arm}:{name}  MISSING {[k.path for k in missing]}")
+        else:
+            click.echo(f"{arm}:{name}  OK")
+    if problems:
+        raise SystemExit(1)
+
+
+# --------------------------------------------------------------------- #
+# status                                                                 #
+# --------------------------------------------------------------------- #
+@cli.command("status")
+@click.option("-r", "--root", type=click.Path(path_type=Path), default=None)
+@click.option("-c", "--config", "config_path", type=click.Path(path_type=Path),
+              default=None)
+@click.option("-p", "--patient-id", default=None)
+@click.option("-d", "--data-root", "data_root", type=click.Path(path_type=Path),
+              default=None)
+def status(root, config_path, patient_id, data_root) -> None:
+    """Show resolved roots and which pipeline inputs are present vs missing."""
+    subj = load_subject_cli(config_override=config_path, root=root,
+                            patient_id=patient_id, data_root_override=data_root)
+    p = subj.paths
+    click.echo(f"patient_id:  {subj.patient_id}")
+    click.echo(f"config:      {subj.config_file}")
+    click.echo(f"data_root:   {subj.data_root}")
+    click.echo(f"subject_dir: {p.subject_dir}")
+    overlay = read_subject_overlay(p.subject_dir)
+    if overlay:
+        click.echo(f"subject.yaml: {overlay}")
+    else:
+        click.echo(f"subject.yaml: (none — shared config defaults apply)")
+    click.echo("inputs:")
+    checks = [
+        ("cine SAX", p.cine_sax),
+        ("cine CH2", p.cine_lax2),
+        ("cine CH4", p.cine_lax4),
+        ("whole-heart seg", p.seg_whole_heart),
+        ("refined seg", p.seg_anatomy_refined),
+        ("cvi42wsx dir", p.contours_dir),
+        ("dicom dir", p.dicom_dir),
+        ("torso tet (.pts)", p.torso_mesh_base.with_suffix(".pts")),
+    ]
+    for label, path in checks:
+        mark = "OK" if path.exists() else "--"
+        click.echo(f"  [{mark}] {label:<18} {path}")
+
+
+# --------------------------------------------------------------------- #
+# labels                                                                 #
+# --------------------------------------------------------------------- #
+@cli.group()
+def labels() -> None:
+    """Inspect label schemes vs actual segmentation inventory."""
+
+
+def _labels_common(func):
+    func = click.option("-c", "--config", "config_path",
+                        type=click.Path(path_type=Path), default=None)(func)
+    func = click.option("-r", "--root", type=click.Path(path_type=Path),
+                        default=None)(func)
+    func = click.option("-p", "--patient-id", default=None)(func)
+    func = click.option("-d", "--data-root", "data_root",
+                        type=click.Path(path_type=Path), default=None)(func)
+    return func
+
+
+@labels.command("segmentation")
+@_labels_common
+def labels_segmentation(config_path, root, patient_id, data_root) -> None:
+    """CardioForm whole-heart seg: actual inventory vs the applicable registry.
+
+    Uses this subject's anatomy_labels.yaml override when present, else the
+    project default — and says which, since that's the thing you need to know
+    when the labels come out swapped.
+    """
+    subj = load_subject_cli(config_override=config_path, root=root,
+                            patient_id=patient_id, data_root_override=data_root)
+    expected = labels_lib.resolve_label_registry(subj)
+    if expected is None:
+        click.echo(f"# registry: none found "
+                   f"({subj.paths.anatomy_labels_project} | "
+                   f"{subj.paths.anatomy_labels_subject})")
+    else:
+        scope = ("subject override"
+                 if expected == subj.paths.anatomy_labels_subject
+                 else "project default")
+        click.echo(f"# registry: {expected}   [{scope}]")
+    click.echo(labels_lib.build_report(subj.paths.seg_whole_heart, expected))
+
+
+@labels.command("override")
+@_labels_common
+@click.option("-f", "--force", is_flag=True,
+              help="Overwrite an existing subject override.")
+def labels_override(config_path, root, patient_id, data_root, force) -> None:
+    """Create this subject's anatomy_labels.yaml override, ready to edit.
+
+    Copies the project registry to <subject_dir>/anatomy_labels.yaml. Edit the
+    integers there when CardioForm emits different labels for this subject
+    (e.g. LV_myo/LV_bp swapped); LabelMapper matches BY NAME, so fixing the
+    integers here is what corrects the remap.
+    """
+    subj = load_subject_cli(config_override=config_path, root=root,
+                            patient_id=patient_id, data_root_override=data_root)
+    target = subj.paths.anatomy_labels_subject
+    if target.exists() and not force:
+        raise click.ClickException(
+            f"{target} exists; edit it, or pass --force to reset from the project default."
+        )
+    source = subj.paths.anatomy_labels_project
+    if not source.exists():
+        raise click.ClickException(
+            f"No project registry to copy from: {source}. "
+            f"Run `bivbuilder config init --root <root>` first."
+        )
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(source, target)
+    click.echo(f"Wrote {target}")
+    click.echo("Edit the integers to match this subject's CardioForm output "
+               "(`bivbuilder labels segmentation -p <id>` shows what it emitted).")
+
+
+@labels.command("refined")
+@_labels_common
+def labels_refined(config_path, root, patient_id, data_root) -> None:
+    """Refined biv seg: actual inventory vs the scaffolded labels.yaml."""
+    subj = load_subject_cli(config_override=config_path, root=root,
+                            patient_id=patient_id, data_root_override=data_root)
+    expected = subj.paths.anatomy_config_dir / "labels.yaml"
+    click.echo(labels_lib.build_report(subj.paths.seg_anatomy_refined, expected))
+
+
+@labels.command("mesh")
+@_labels_common
+def labels_mesh(config_path, root, patient_id, data_root) -> None:
+    """Mesh element tags (lands with the native meshing step, Phase D)."""
+    raise click.ClickException(
+        "mesh label inspection lands with the meshing step (Phase D)."
+    )
+
+
+if __name__ == "__main__":
+    cli()

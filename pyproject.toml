@@ -9,6 +9,7 @@ description = "Cardiac imaging project built on the pycemrg suite."
 requires-python = ">=3.9"
 dependencies = [
     "vtk",
+    "click>=8.0.0",
     "opencv-python",
     "pydicom",
     "nibabel",
@@ -21,9 +22,15 @@ dependencies = [
     "matplotlib",
     "pyyaml",
     "pycemrg",
-    "pycemrg-model-creation",
     "pycemrg-image-analysis",
+    "pycemrg-meshing",
+    "pycemrg-model-creation",
 ]
+
+[project.scripts]
+bivbuilder = "cemrg_bivbuilder.cli.root:cli"
+bivbuilder-scar = "cemrg_bivbuilder.cli.scar:scar"
+bivbuilder-anatomy = "cemrg_bivbuilder.cli.anatomy:anatomy"
 
 [project.urls]
 "Homepage" = "https://github.com/OpenHeartDevelopers/cemrg-bivbuilder"

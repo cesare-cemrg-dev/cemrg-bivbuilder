@@ -10,9 +10,22 @@ from pathlib import Path
 
 import yaml
 
+from cemrg_bivbuilder import registry
 from cemrg_bivbuilder.subject import AnatomyParams, DetectionParams, Subject
 
 logger = logging.getLogger(__name__)
+
+# Per-subject override file, at the top of <data_root>/<patient_id>/.
+SUBJECT_FILE = "subject.yaml"
+
+
+def read_subject_overlay(subject_dir: Path) -> dict:
+    """Read ``<subject_dir>/subject.yaml`` (empty dict when absent)."""
+    path = Path(subject_dir) / SUBJECT_FILE
+    if not path.exists():
+        return {}
+    with path.open() as f:
+        return yaml.safe_load(f) or {}
 
 
 def _find_repo_root() -> Path:
@@ -31,6 +44,16 @@ def _find_repo_root() -> Path:
 
 DEFAULT_CONFIG = _find_repo_root() / "config.yaml"
 
+
+def repo_template(name: str) -> Path | None:
+    """Path to a template shipped under ``<repo>/config/``, or None if absent.
+
+    Only resolves for an editable install (the norm here); a wheel install has
+    no repo root, so callers must handle None.
+    """
+    path = _find_repo_root() / "config" / name
+    return path if path.exists() else None
+
 _SUBJECT_LAYOUT_KEYS = (
     # subject-data dirnames
     "cvi42wsx_dirname",
@@ -48,6 +71,7 @@ _SUBJECT_LAYOUT_KEYS = (
     "cine_sax_name",
     "cine_lax2_name",
     "cine_lax4_name",
+    "anatomy_labels_name",
     # filename templates
     "cine_stack_template",
     "volume_nifti_name",
@@ -119,7 +143,8 @@ def _resolve_data_root(cfg: dict, config_dir: Path,
 
 def load_subject(patient_id: str | None = None,
                  config_path: Path | None = None,
-                 data_root_override: Path | str | None = None) -> Subject:
+                 data_root_override: Path | str | None = None,
+                 require_exists: bool = True) -> Subject:
     cfg = _read(config_path)
     pid = patient_id or cfg.get("patient_id")
     if not pid:
@@ -139,8 +164,20 @@ def load_subject(patient_id: str | None = None,
         )
 
     overrides = {k: cfg[k] for k in _SUBJECT_LAYOUT_KEYS if k in cfg}
-    if "reorder_stack" in cfg and cfg["reorder_stack"] is not None:
-        overrides["reorder_stack"] = _validate_reorder_stack(cfg["reorder_stack"])
+
+    # Per-subject overlay: <data_root>/<patient_id>/subject.yaml holds the few
+    # knobs that genuinely vary per subject (a shared config cannot say "this
+    # one is flipped"). It wins over the shared config for this subject.
+    overlay = read_subject_overlay(data_root / pid)
+    merged = {**cfg, **overlay}
+    for key in registry.subject_scoped_paths():
+        if merged.get(key) is not None:
+            overrides[key] = merged[key]
+    if "reorder_stack" in overrides:
+        overrides["reorder_stack"] = _validate_reorder_stack(overrides["reorder_stack"])
+    if "flip_sax" in overrides:
+        overrides["flip_sax"] = bool(overrides["flip_sax"])
+
     subject = Subject(
         patient_id=pid,
         data_root=data_root,
@@ -155,7 +192,9 @@ def load_subject(patient_id: str | None = None,
     subject_dir = subject.paths.subject_dir
     logger.info("Resolved data_root=%s", data_root)
     logger.info("Resolved subject_dir=%s", subject_dir)
-    if not subject_dir.exists():
+    # `config init` builds a Subject in order to *create* this tree, so it opts
+    # out of the existence check; every run path keeps it.
+    if require_exists and not subject_dir.exists():
         raise FileNotFoundError(
             f"Subject directory does not exist: {subject_dir}\n"
             f"  data_root  = {data_root}\n"
@@ -186,6 +225,121 @@ def load_anatomy_params(config_path: Path | None = None) -> AnatomyParams:
         use_gpu=bool(ana.get("use_gpu", False)),
         merge_label4=bool(ana.get("merge_label4", True)),
     )
+
+
+# --------------------------------------------------------------------- #
+# Folder-anchor config discovery (CLI)                                   #
+# --------------------------------------------------------------------- #
+# The data *folder* is the anchor, not a config path. The CLI finds the config
+# inside the folder (or CWD) rather than making the user point at it.
+# Precedence: --config (override) > <root>/config.yaml > $BIVBUILDER_DATA >
+# ./config.yaml > $SCAR_CONFIG > repo DEFAULT_CONFIG.
+def _config_candidates(root: Path | str | None) -> list[Path]:
+    cands: list[Path] = []
+    if root is not None:
+        cands.append(Path(root).expanduser() / "config.yaml")
+    env_data = os.environ.get("BIVBUILDER_DATA")
+    if env_data:
+        cands.append(Path(env_data).expanduser() / "config.yaml")
+    cands.append(Path.cwd() / "config.yaml")
+    env_scar = os.environ.get("SCAR_CONFIG")
+    if env_scar:
+        cands.append(Path(env_scar).expanduser())
+    cands.append(DEFAULT_CONFIG)
+    # De-dup, preserve order.
+    seen: set[Path] = set()
+    unique: list[Path] = []
+    for cand in cands:
+        resolved = cand.expanduser().resolve()
+        if resolved not in seen:
+            seen.add(resolved)
+            unique.append(cand)
+    return unique
+
+
+def discover_config_path(config_override: Path | str | None = None,
+                         root: Path | str | None = None) -> Path | None:
+    """Locate a config: explicit --config wins, else first existing candidate."""
+    if config_override is not None:
+        return Path(config_override).expanduser()
+    for cand in _config_candidates(root):
+        if cand.exists():
+            return cand
+    return None
+
+
+def resolve_config_path(config_override: Path | str | None = None,
+                        root: Path | str | None = None) -> Path:
+    """Discover a config or raise a clear 'here's where I looked' error."""
+    found = discover_config_path(config_override, root)
+    if found is not None and found.exists():
+        return found
+    if config_override is not None:
+        raise FileNotFoundError(
+            f"Config not found at --config path: {Path(config_override).expanduser()}"
+        )
+    searched = "\n  ".join(str(c) for c in _config_candidates(root))
+    raise FileNotFoundError(
+        "No config.yaml found. Looked in:\n  " + searched + "\n"
+        "Create one with `bivbuilder config init --root <FOLDER>`, or pass "
+        "--config PATH."
+    )
+
+
+def load_subject_cli(config_override: Path | str | None = None,
+                     root: Path | str | None = None,
+                     patient_id: str | None = None,
+                     data_root_override: Path | str | None = None) -> Subject:
+    """Folder-anchor entry: discover the config, then build the Subject."""
+    path = resolve_config_path(config_override, root)
+    return load_subject(patient_id=patient_id, config_path=path,
+                        data_root_override=data_root_override)
+
+
+# --------------------------------------------------------------------- #
+# Config read/write/get/set (terminal config management)                 #
+# --------------------------------------------------------------------- #
+def read_config(config_path: Path | str) -> dict:
+    """Load a config YAML into a dict (empty dict for an empty file)."""
+    with Path(config_path).expanduser().open() as f:
+        return yaml.safe_load(f) or {}
+
+
+def write_config(config_path: Path | str, cfg: dict) -> None:
+    """Write a config dict back to YAML (block style, insertion order)."""
+    path = Path(config_path).expanduser()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w") as f:
+        yaml.safe_dump(cfg, f, sort_keys=False, default_flow_style=False)
+
+
+def get_config_value(cfg: dict, dotted_key: str):
+    """Read a nested value by dotted path (``anatomy.device``). Raises KeyError."""
+    node = cfg
+    for part in dotted_key.split("."):
+        if not isinstance(node, dict) or part not in node:
+            raise KeyError(dotted_key)
+        node = node[part]
+    return node
+
+
+def set_config_value(cfg: dict, dotted_key: str, value) -> None:
+    """Set a nested value by dotted path, creating intermediate dicts.
+
+    A string ``value`` is parsed as a YAML scalar (so ``true``/``3``/``null``
+    land as bool/int/None), matching how the config would be hand-edited.
+    """
+    if isinstance(value, str):
+        value = yaml.safe_load(value)
+    parts = dotted_key.split(".")
+    node = cfg
+    for part in parts[:-1]:
+        nxt = node.get(part)
+        if not isinstance(nxt, dict):
+            nxt = {}
+            node[part] = nxt
+        node = nxt
+    node[parts[-1]] = value
 
 
 def build_arg_parser(description: str = "") -> argparse.ArgumentParser:
@@ -242,6 +396,23 @@ def anatomy_params_from_args(args: argparse.Namespace) -> AnatomyParams:
         device=device,
         use_gpu=use_gpu,
         merge_label4=merge_label4,
+    )
+
+
+def anatomy_params_from_cli(config_path: Path | str,
+                            device: str | None = None,
+                            use_gpu: bool = False) -> AnatomyParams:
+    """Build AnatomyParams from the config block + click --device/--gpu flags."""
+    base = load_anatomy_params(config_path=config_path)
+    dev = device or base.device
+    gpu = base.use_gpu or use_gpu
+    if gpu and dev == "cpu":
+        dev = "cuda"
+    return AnatomyParams(
+        docker_image=base.docker_image,
+        device=dev,
+        use_gpu=gpu,
+        merge_label4=base.merge_label4,
     )
 
 

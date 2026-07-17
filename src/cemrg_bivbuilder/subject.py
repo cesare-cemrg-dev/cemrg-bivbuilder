@@ -61,6 +61,11 @@ class SubjectPaths:
     seg_whole_heart: Path              # <anatomy_dir>/<id>_whole_heart_segmentation.nii.gz
     seg_whole_heart_label4_handled: Path  # <anatomy_dir>/<id>_whole_heart_label4_handled.nii.gz
     seg_anatomy_refined: Path          # <anatomy_dir>/<id>_anatomy_refined.nii.gz  (mesh-ready)
+    # CardioForm source-label registry (LabelMapper's source side). Two scopes:
+    # the project default, and a per-subject override for when CardioForm emits
+    # different integers for this subject (missing labels, or swapped ones).
+    anatomy_labels_project: Path       # <anatomy_config_dir>/anatomy_labels.yaml
+    anatomy_labels_subject: Path       # <subject_dir>/anatomy_labels.yaml  (override)
 
     # 01 Output (script 1)
     pickle_dir: Path                   # <subject_dir>/SAX_data_AA/<wsx-name>/<UID>.pickle
@@ -146,6 +151,8 @@ class Subject:
     cine_sax_name: str = "CINE_image_SAX.nii.gz"
     cine_lax2_name: str = "CINE_image_CH2.nii.gz"
     cine_lax4_name: str = "CINE_image_CH4.nii.gz"
+    # Same filename in both scopes; the resolver prefers the per-subject copy.
+    anatomy_labels_name: str = "anatomy_labels.yaml"
 
     # Filename templates
     cine_stack_template: str = "Patient-{patient_id}-LVSA-stack.nii.gz"
@@ -208,6 +215,10 @@ class Subject:
             seg_anatomy_refined=(
                 anatomy_dir / f"{self.patient_id}_anatomy_refined.nii.gz"
             ),
+            anatomy_labels_project=(
+                config_dir / self.anatomy_config_dirname / self.anatomy_labels_name
+            ),
+            anatomy_labels_subject=subject_dir / self.anatomy_labels_name,
         )
 
     # System-config accessor.  Lives on Subject (not SubjectPaths) so it's

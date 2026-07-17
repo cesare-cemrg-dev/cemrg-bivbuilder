@@ -1,0 +1,303 @@
+"""Declarative per-mode config-key registry.
+
+Single source of truth for *which config keys each pipeline mode reads*. The
+CLI's ``config init`` / ``config validate`` / ``status`` commands all read from
+here, so adding a mode is a matter of adding its keys to ``MODE_KEYS`` — no
+monolithic template to edit, no drift between "what init writes" and "what a
+mode requires".
+
+A ``ConfigKey`` names a dotted path into the YAML (``detection.n_sd`` ->
+``{detection: {n_sd: ...}}``), its default, a short help string (rendered as an
+inline comment by ``config init``), and whether it is required to run.
+``config init`` writes **every** key — the file doubles as the reference for
+what exists — grouped under ``# --- <arm> ---`` headers so you can see at a
+glance which arm a key serves. Keep help text to a few words.
+
+This is orchestration metadata, not science: it says nothing about *how* a mode
+runs, only what it needs to be told. Keep it in lockstep with ``Subject`` /
+``DetectionParams`` / ``AnatomyParams`` field names.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any, Iterable
+
+
+@dataclass(frozen=True)
+class ConfigKey:
+    """One config knob a mode reads.
+
+    ``path`` is dotted (``group.key`` nests one level; a bare ``key`` is
+    top-level). ``required`` keys are flagged by ``validate`` when absent or
+    null. A ``None`` default that is *not* required renders as a commented-out
+    optional line in ``config init`` output.
+    """
+
+    path: str
+    default: Any
+    help: str
+    required: bool = False
+    # "project" -> the shared config.yaml at data_root.
+    # "subject" -> <data_root>/<patient_id>/subject.yaml, for the few knobs that
+    #              genuinely vary per subject and so cannot live in a shared file.
+    scope: str = "project"
+
+
+# --------------------------------------------------------------------- #
+# Key groups                                                             #
+# --------------------------------------------------------------------- #
+# Shared by every mode: identity + where the data lives.
+COMMON_KEYS: list[ConfigKey] = [
+    ConfigKey(
+        "patient_id", None,
+        "default subject; -p selects one per run",
+        required=False,  # runtime -p may supply it; the resolver enforces it
+    ),
+    ConfigKey(
+        "data_root", ".",
+        "parent of subject folders; relative = this file's dir",
+        required=True,
+    ),
+]
+
+# --- anatomy arm --------------------------------------------------------
+_ANATOMY_SEGMENT: list[ConfigKey] = [
+    ConfigKey("flip_sax", False, "SAX upside-down; flip axis 2", scope="subject"),
+    ConfigKey("cine_sax_name", "CINE_image_SAX.nii.gz", "SAX CINE in <subject>/anatomy/"),
+    ConfigKey("cine_lax2_name", "CINE_image_CH2.nii.gz", "CH2 CINE filename"),
+    ConfigKey("cine_lax4_name", "CINE_image_CH4.nii.gz", "CH4 CINE filename"),
+    ConfigKey("anatomy.docker_image", "cemrg/cardio-form:0.3.0", "CardioForm image"),
+    ConfigKey("anatomy.device", "cpu", "cpu | cuda | auto"),
+    ConfigKey("anatomy.use_gpu", False, "adds --gpus=all"),
+    ConfigKey("anatomy.merge_label4", True, "merge label 4 into RV BP (else drop)"),
+]
+# refine is DEFERRED (hand-coded later); registered so `status`/`validate` know it.
+_ANATOMY_REFINE: list[ConfigKey] = [
+    ConfigKey("anatomy_config_dirname", "anatomy", "refinement config subdir under config/"),
+]
+
+# --- scar arm -----------------------------------------------------------
+_SCAR_DETECT: list[ConfigKey] = [
+    ConfigKey("detection.method", "nsd", "nsd | fwhm"),
+    ConfigKey("detection.n_sd", 3.0, "SDs above reference-myo mean"),
+    ConfigKey("detection.min_scar_size", 5, "min scar size (voxels)"),
+    ConfigKey("detection.fallback_method", "nearest", "average | nearest | auto"),
+]
+_SCAR_TO_NIFTI: list[ConfigKey] = [
+    ConfigKey("reorder_stack", None, "1-based PNG slice order, apex->base",
+              scope="subject"),
+]
+_SCAR_TAG: list[ConfigKey] = [
+    ConfigKey("mesh_subdir", "mesh", "mesh subdir under <subject>/"),
+    ConfigKey("torso_mesh_name", "torso_tet", "external CARP tet basename"),
+    ConfigKey("lv_myo_name", "LV_myo", "LV myo mesh basename"),
+    ConfigKey("meshtool_dir", None, "dir holding the meshtool binary"),
+    ConfigKey("carp_install_dir", None, "CARPentry install; overrides meshtool_dir"),
+]
+
+
+# --------------------------------------------------------------------- #
+# The registry                                                          #
+# --------------------------------------------------------------------- #
+# (arm, mode) -> keys that mode reads *beyond* COMMON_KEYS. Empty list means the
+# mode needs nothing past the common identity/data-root keys.
+MODE_KEYS: dict[tuple[str, str], list[ConfigKey]] = {
+    ("anatomy", "segment"): _ANATOMY_SEGMENT,
+    ("anatomy", "refine"): _ANATOMY_REFINE,  # DEFERRED handler
+    ("anatomy", "mesh"): [],                 # Phase D
+    ("scar", "extract"): [],
+    ("scar", "detect"): _SCAR_DETECT,
+    ("scar", "to-nifti"): _SCAR_TO_NIFTI,
+    ("scar", "register"): [],
+    ("scar", "tag"): _SCAR_TAG,
+}
+
+
+def arms() -> list[str]:
+    """Distinct arm names, in registration order."""
+    seen: list[str] = []
+    for arm, _ in MODE_KEYS:
+        if arm not in seen:
+            seen.append(arm)
+    return seen
+
+
+def modes(arm: str) -> list[str]:
+    """Modes registered for ``arm``, in registration order."""
+    return [m for (a, m) in MODE_KEYS if a == arm]
+
+
+def keys_for(arm: str, mode: str) -> list[ConfigKey]:
+    """COMMON_KEYS + the mode's own keys. Raises KeyError on an unknown mode."""
+    if (arm, mode) not in MODE_KEYS:
+        raise KeyError(f"unknown mode: {arm}:{mode}")
+    return COMMON_KEYS + MODE_KEYS[(arm, mode)]
+
+
+def all_keys() -> list[ConfigKey]:
+    """Every distinct key across all modes (COMMON first), de-duped by path."""
+    out: list[ConfigKey] = []
+    seen: set[str] = set()
+    for key in COMMON_KEYS:
+        if key.path not in seen:
+            out.append(key)
+            seen.add(key.path)
+    for _, keys in MODE_KEYS.items():
+        for key in keys:
+            if key.path not in seen:
+                out.append(key)
+                seen.add(key.path)
+    return out
+
+
+def missing_required(cfg: dict, arm: str, mode: str) -> list[ConfigKey]:
+    """Required keys for ``arm:mode`` that are absent or null in ``cfg``."""
+    from cemrg_bivbuilder.config import get_config_value  # local: avoid cycle
+
+    missing: list[ConfigKey] = []
+    for key in keys_for(arm, mode):
+        if not key.required:
+            continue
+        try:
+            value = get_config_value(cfg, key.path)
+        except KeyError:
+            value = None
+        if value is None or value == "":
+            missing.append(key)
+    return missing
+
+
+def project_scoped_keys() -> list[ConfigKey]:
+    """Keys belonging in the shared ``config.yaml`` at data_root."""
+    return [k for k in all_keys() if k.scope == "project"]
+
+
+def subject_scoped_keys() -> list[ConfigKey]:
+    """Keys belonging in ``<data_root>/<patient_id>/subject.yaml``."""
+    return [k for k in all_keys() if k.scope == "subject"]
+
+
+def subject_scoped_paths() -> tuple[str, ...]:
+    """Dotted paths of the per-subject keys (used by the config loader)."""
+    return tuple(k.path for k in subject_scoped_keys())
+
+
+def arms_for(path: str) -> tuple[str, ...]:
+    """Which arms read this key ( empty => shared by every mode )."""
+    found: list[str] = []
+    for (arm, _mode), keys in MODE_KEYS.items():
+        if any(k.path == path for k in keys) and arm not in found:
+            found.append(arm)
+    return tuple(found)
+
+
+def _section_of(path: str) -> str:
+    """Section header a key belongs under in the rendered config."""
+    found = arms_for(path)
+    if not found:
+        return "shared"
+    return " + ".join(found)
+
+
+# --------------------------------------------------------------------- #
+# config init rendering                                                  #
+# --------------------------------------------------------------------- #
+_HEADER = (
+    "# cemrg-bivbuilder config. Generated by `bivbuilder config init`.\n"
+    "# Shared by every subject under data_root; pick one per run with -p.\n"
+    "# All keys are listed (optionals commented out) grouped by arm.\n"
+    "# Edit here, or from the terminal: `bivbuilder config set KEY VALUE`.\n"
+)
+
+
+def _scalar(value: Any) -> str:
+    """Render a Python scalar as a YAML value (best-effort, minimal quoting)."""
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, float)):
+        return str(value)
+    if isinstance(value, (list, tuple)):
+        return "[" + ", ".join(_scalar(v) for v in value) + "]"
+    text = str(value)
+    # Quote when a plain scalar could be misread (colon-space, leading specials).
+    if text == "" or ": " in text or text[0] in "#&*!|>%@`\"'[]{}," or text.strip() != text:
+        return '"' + text.replace('"', '\\"') + '"'
+    return text
+
+
+def _render_line(key: ConfigKey, name: str, depth: int) -> str:
+    indent = "  " * depth
+    if key.default is None and not key.required:
+        # Optional-with-no-default: show it exists, commented out.
+        return f"{indent}# {name}:   # {key.help}"
+    value = _scalar(key.default)
+    body = f"{indent}{name}: {value}".rstrip()
+    return f"{body}   # {key.help}"
+
+
+def _ordered_sections(sections: dict[str, list[ConfigKey]]) -> list[str]:
+    preferred = ["shared", *arms()]
+    names = [n for n in preferred if n in sections]
+    names += [n for n in sections if n not in names]
+    return names
+
+
+def render_config_yaml(keys: Iterable[ConfigKey] | None = None) -> str:
+    """Render the shared ``config.yaml`` scaffold (project-scoped keys only).
+
+    Top-level scalars are emitted first (grouped under ``# --- <arm> ---``),
+    then each one-level group (``detection:``, ``anatomy:``) with its children
+    contiguous — so the output is always valid YAML regardless of registration
+    order. Per-subject keys are excluded; they live in ``subject.yaml``.
+    """
+    keys = list(keys) if keys is not None else project_scoped_keys()
+    scalars = [k for k in keys if "." not in k.path]
+    nested = [k for k in keys if "." in k.path]
+
+    lines = [_HEADER]
+
+    sections: dict[str, list[ConfigKey]] = {}
+    for key in scalars:
+        sections.setdefault(_section_of(key.path), []).append(key)
+    for name in _ordered_sections(sections):
+        lines.append("")
+        lines.append(f"# --- {name} ---")
+        for key in sections[name]:
+            lines.append(_render_line(key, key.path, depth=0))
+
+    groups: dict[str, list[ConfigKey]] = {}
+    for key in nested:
+        groups.setdefault(key.path.split(".", 1)[0], []).append(key)
+    for prefix, group_keys in groups.items():
+        lines.append("")
+        lines.append(f"# --- {_section_of(group_keys[0].path)} ---")
+        lines.append(f"{prefix}:")
+        for key in group_keys:
+            child = key.path.split(".", 1)[1]
+            lines.append(_render_line(key, child, depth=1))
+    return "\n".join(lines) + "\n"
+
+
+_SUBJECT_HEADER = (
+    "# Per-subject overrides. Only knobs that genuinely vary between subjects\n"
+    "# live here; everything else is in the shared config.yaml at data_root.\n"
+    "# These win over the shared config for this subject.\n"
+)
+
+
+def render_subject_yaml(keys: Iterable[ConfigKey] | None = None) -> str:
+    """Render the per-subject ``subject.yaml`` scaffold (subject-scoped keys)."""
+    keys = list(keys) if keys is not None else subject_scoped_keys()
+    lines = [_SUBJECT_HEADER]
+    for key in keys:
+        # Subject-scoped keys are top-level scalars by design; a nested one
+        # would need the grouping logic above, so fail loudly rather than
+        # silently emit invalid YAML.
+        if "." in key.path:
+            raise ValueError(
+                f"subject-scoped key must be top-level, got: {key.path}"
+            )
+        lines.append(_render_line(key, key.path, depth=0))
+    return "\n".join(lines) + "\n"
