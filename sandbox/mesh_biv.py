@@ -27,12 +27,14 @@ from pathlib import Path
 import SimpleITK as sitk
 
 from pycemrg.core.logs import setup_logging
+from pycemrg.system import CommandRunner
 
 setup_logging()
 logger = logging.getLogger("MeshBiv")
 
 from pycemrg_image_analysis.utilities import convert_image_to_inr, load_image
 from pycemrg_meshing import MeshingJob, MeshingParameters, MeshtoolsRunner
+from pycemrg_model_creation import MeshtoolWrapper
 
 from cemrg_bivbuilder.config import load_subject_cli
 from cemrg_bivbuilder.subject import Subject
@@ -90,7 +92,7 @@ def to_inr(subj: Subject, force: bool = False) -> Path:
 # --------------------------------------------------------------------- #
 # Stage 2 — meshtools3d                                                  #
 # --------------------------------------------------------------------- #
-def build_mesh(subj: Subject, binary: Path, output_name: str,
+def build_mesh(subj: Subject, binary: Path, meshtool_b: Path, output_name: str,
                overrides: dict[str, dict[str, str]] | None = None,
                force: bool = False) -> Path:
     """Run meshtools3d on the .inr, writing into <anatomy>/heart_mesh/."""
@@ -128,14 +130,23 @@ def build_mesh(subj: Subject, binary: Path, output_name: str,
     result = runner.run(job)
     logger.info("meshtools3d finished; outdir=%s", result.outdir)
 
-    for item in result.outputs:
-        logger.info("  [%s] %s (%d bytes)",
-                    "OK" if item.size else "EMPTY", item.path, item.size)
-    empty = [o for o in result.outputs if not o.size]
-    if empty:
-        logger.warning("%d output(s) are empty. NB the result only enumerates "
-                       "CARP/VTK/MEDIT ASCII — binary variants and the Laplace "
-                       "potential are not tracked.", len(empty))
+    # Is this necessary given that pycemrg.CommandRunner already captures which outputs are produced?
+    # for item in result.outputs:
+    #     logger.info("  [%s] %s (%d bytes)",
+    #                 "OK" if item.size else "EMPTY", item.path, item.size)
+    # empty = [o for o in result.outputs if not o.size]
+    # if empty:
+    #     logger.warning("%d output(s) are empty. NB the result only enumerates "
+    #                    "CARP/VTK/MEDIT ASCII — binary variants and the Laplace "
+    #                    "potential are not tracked.", len(empty))
+    
+    meshtool_runner = MeshtoolWrapper(CommandRunner(logger=logger), meshtool_install_dir=meshtool_b)
+    meshtool_runner.convert(
+        input_mesh_path= result.outdir / output_name, 
+        output_mesh_path= result.outdir / output_name, 
+        ifmt='carp_txt', 
+        ofmt='vtk')
+    
     return out_dir
 
 
@@ -153,7 +164,6 @@ def _parse_overrides(items: list[str]) -> dict[str, dict[str, str]]:
         out.setdefault(section, {})[key] = value
     return out
 
-
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -161,7 +171,7 @@ def main() -> None:
                    help="Data folder to anchor on (config found inside it).")
     p.add_argument("-c", "--config", default=None, help="Explicit config path.")
     p.add_argument("-p", "--patient-id", required=True, help="Subject id.")
-    p.add_argument("-b", "--binary", required=True, type=Path,
+    p.add_argument("-m3d", "--m3d-binary", required=True, type=Path,
                    help="Path to the meshtools3d binary (no ModelManager lookup).")
     p.add_argument("--name", default=None,
                    help="Mesh basename (default: <id>_heart_mesh).")
@@ -170,13 +180,14 @@ def main() -> None:
                         "Repeatable. Unknown section/key raises KeyError.")
     p.add_argument("--stage", choices=["all", "convert", "mesh"], default="all",
                    help="Run a subset (default: all).")
+    p.add_argument("-meshtool", "--meshtool-binary", required=True, type=Path, 
+                   help="Binary for meshtool (installed in system)")
     p.add_argument("--force", action="store_true", help="Re-run despite existing outputs.")
     args = p.parse_args()
 
-    binary = args.binary.expanduser().resolve()
-    if not binary.exists():
-        raise SystemExit(f"meshtools3d binary not found: {binary}")
-
+    binary = args.m3d_binary.expanduser().resolve()
+    meshtool_bin = args.meshtool_binary.expanduser().resolve()
+    
     subj = load_subject_cli(config_override=args.config, root=args.root,
                             patient_id=args.patient_id)
     output_name = args.name or f"{subj.patient_id}_heart_mesh"
@@ -185,7 +196,8 @@ def main() -> None:
     if args.stage in ("all", "convert"):
         to_inr(subj, force=args.force)
     if args.stage in ("all", "mesh"):
-        build_mesh(subj, binary=binary, output_name=output_name,
+        build_mesh(subj, binary=binary, meshtool_b=meshtool_bin,
+                   output_name=output_name,
                    overrides=overrides, force=args.force)
 
 
