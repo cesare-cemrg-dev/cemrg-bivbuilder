@@ -30,7 +30,10 @@ config.yaml
 PROJECTSCAR_ENV_SETUP
 REMOTE_TESTS_VARS
 
+# Claude Code context files, at repo root and in any subfolder, are
+# developer-local (per-machine notes) and never committed.
 CLAUDE.md
+**/CLAUDE.md
 .claude/
 .claude/**
 
