@@ -1,29 +1,34 @@
 #!/usr/bin/env python3
 """
-Prototype: Segmentation resampling and smoothing from the refined segmentation. 
+Prototype: resample + smooth the refined anatomy segmentation via segtools.
 
-    python sandbox/smooth_refined.py -r $ROOT_DIR -p AJR5d03297 [--force] [--resample-spacing R] [--smooth-spacing S]
+    python sandbox/smooth_refined.py -r $ROOT_DIR -p AJR5d03297 -e /path/to/segtools \
+        [--force] [--resample-spacing R] [--smooth-resolution S]
 
---resample-spacing takes one number because it assumes isotropis [R, R, R] 
-Same for --smooth-spacing.
+Reads  subj.paths.seg_anatomy_refined  (the refine-step output; native/coarse
+resolution) and writes  subj.paths.seg_anatomy_smooth  — a distinct file, so
+the refined source is never mutated and re-runs are safe. The mesh step
+(sandbox/mesh_biv.py) prefers the smooth output when present.
 
-Resample should have a home in pycemrg-image-analysis. 
-The smooth classes/contracts will be created here and moved where appropriate within the library
+--resample-spacing takes one number: isotropic [R, R, R]. --smooth-resolution
+is likewise a single isotropic value handed to segsmooth's -r.
 
+Resample should have a home in pycemrg-image-analysis. The smooth
+classes/contracts are prototyped here and will move into the library once stable.
+
+TODO(relabel, Phase 2): remap coarse labels -> mesh target labels here (via
+LabelManager/LabelMapper) so the tet mesh inherits the final scheme, ordered
+relabel -> smooth -> mesh.
 """
 from __future__ import annotations
 
 import argparse
 import logging
-import shutil 
 import subprocess
 
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Union, Optional, Dict, Sequence
-
-import numpy as np
-import SimpleITK as sitk
 
 from pycemrg.system import CommandRunner
 from pycemrg.core.logs import setup_logging
@@ -35,14 +40,14 @@ from pycemrg_image_analysis.utilities import (
     load_image,
     save_image,
     resample_to_isotropic,
-    get_labels_plain
+    get_labels_plain,
+    keep_largest_structure,
 )
 
-from pycemrg.data.labels import LabelManager, LabelMapper
+# Kept for Phase 2 relabel stage (see module docstring); not yet wired.
+from pycemrg.data.labels import LabelManager, LabelMapper  # noqa: F401
 
-from cemrg_bivbuilder.config import load_anatomy_params, load_subject_cli
-from cemrg_bivbuilder.pipeline.labels import expected_scheme, resolve_label_registry
-from cemrg_bivbuilder.subject import AnatomyParams, Subject
+from cemrg_bivbuilder.config import load_subject_cli
 
 # constants 
 @dataclass
@@ -51,6 +56,34 @@ class SmoothSegmentationParameters:
     fuzz: float = 3.0 
     padding: int = 0 
 
+    
+    def _parameter_tokens(self, param, size_vector) -> list[str]:
+        """Expand a scalar or length-``size_vector`` value into argv tokens.
+
+        Returns one string per value so each becomes a separate argv element
+        (segsmooth runs shell-free: ``-r RES RES RES`` needs three tokens, not
+        one ``"RES RES RES"`` string).
+        """
+        if isinstance(param, (float, int)):
+            parameter = [param] * size_vector
+        elif len(param) == size_vector:
+            parameter = param
+        else:
+            raise ValueError(
+                f"Parameter must be a single value or a list of {size_vector}: {param!r}"
+            )
+
+        return [str(p) for p in parameter]
+
+    def parse_resolution(self) -> list[str]:
+        return self._parameter_tokens(self.resolution, 3)
+
+    def parse_fuzz(self) -> list[str]:
+        return self._parameter_tokens(self.fuzz, 1)
+
+    def parse_padding(self) -> list[str]:
+        return self._parameter_tokens(self.padding, 3)
+
 @dataclass
 class SmoothSegmentationJob:
     in_image: Path 
@@ -58,9 +91,8 @@ class SmoothSegmentationJob:
     tags: list[int]
     params: SmoothSegmentationParameters
 
-    def tags_to_str(self):
-        return " ".join([str(tag) for tag in self.tags])
-
+    def tags_to_tokens(self) -> list[str]:
+        return [str(tag) for tag in self.tags]
 
 class SegtoolsEnvironmentError(RuntimeError):
     pass
@@ -87,7 +119,7 @@ class SegtoolsRunner():
         self._segtools_env: Optional[Dict[str, str]] = None
         self._installation_root: Optional[Path] = None
 
-    def _load_environnment(self) -> Dict[str, str]:
+    def _load_environment(self) -> Dict[str, str]:
         self.logger.debug("Loading segtools environment")
 
         env_cmd =  f'source "{self.env_path}" && env'
@@ -127,11 +159,11 @@ class SegtoolsRunner():
             )
             raise SegtoolsEnvironmentError(
                 f"segtools environment incomplete. Missing variables: {missing_vars}\n"
-                f"The config.sh file may be corrupted or incomplete."
+                f"The environment folder/file may be corrupted or incomplete."
             )
         
         # Log optional variables that might be present
-        optional_vars = ['PYTHONPATH', 'VIRTUAL_ENV', 'OPAL_PREFIX']
+        optional_vars = ['PYTHONPATH', 'OPAL_PREFIX']
         present_optional = [var for var in optional_vars if var in env_segtools]
         if present_optional:
             self.logger.debug(
@@ -146,7 +178,7 @@ class SegtoolsRunner():
     @property 
     def segtools_env(self) -> Dict[str, str]:
         if self._segtools_env is None:
-            self._segtools_env = self._load_environnment()
+            self._segtools_env = self._load_environment()
         return self._segtools_env
 
     def run(
@@ -166,75 +198,74 @@ class SegtoolsRunner():
             env=self.segtools_env
         )
 
-    def segsmooth(
-        self, 
-        job: SmoothSegmentationJob,
-    ) -> str: 
+    def _build_command(self, job: SmoothSegmentationJob) -> list[str]:
         # build command
         cmd = [
-            "segsmooth", 
-            "-l", job.tags_to_str(), 
-            "--fuzz-factor", job.params.fuzz,
-            "-r", job.params.resolution, 
-            "--padding", job.params.padding,
-            "--voxel-units", 
-            job.in_image, 
+            "segsmooth",
+            "-l", *job.tags_to_tokens(),
+            "--fuzz-factor", *job.params.parse_fuzz(),
+            "-r", *job.params.parse_resolution(),
+            "--padding", *job.params.parse_padding(),
+            "--voxel-units",
+            job.in_image,
             job.out_image,
         ]
 
-        return self.run(cmd, expected_outputs=[job.out_image])
+        return cmd 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__, 
-                                     formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("-r", "--root", default=None,
-                   help="Data folder to anchor on (config found inside it).")
-    parser.add_argument("-c", "--config", default=None, help="Explicit config path.")
-    parser.add_argument("-p", "--patient-id", required=True, help="Subject id.")
+    def dry_run(self, job: SmoothSegmentationJob) -> None: 
+        cmd = self._build_command(job=job)
+        self.runner.dry_run(cmd=cmd)
 
-    parser.add_argument("-resample-spacing", "--resample-spacing", type=float, default=0.5,
-                        help="Spacing after resampling original image")
-    parser.add_argument("-smooth-resolution", "--smooth-resolution", type=float, default=0.25,
-                            help="Resolution after smoothing")
-    parser.add_argument("-smooth-fuzz", "--smooth-fuzz", type=float, default=3.0,
-                                help="Spacing for smoothing")
-    parser.add_argument("-smooth-padding", "--smooth-padding", type=int, default=0,
-                                help="Padding after smoothing (0 means no padding, recommended)")
+    def segsmooth(self, job: SmoothSegmentationJob) -> str: 
+        return self.run(self._build_command(job), expected_outputs=[job.out_image])
 
-    parser.add_argument("--force", action="store_true",
-                       help="Re-run even if the refined output exists.")
-
-    parser.add_argument("-env", "--segtools-env", type=Path, required=True)
-    args = parser.parse_args()
-
+def main(args) -> None:
     subj = load_subject_cli(config_override=args.config, root=args.root,
                                 patient_id=args.patient_id)
 
+    # seg_anatomy_refined IS the coarse, pre-smoothing source; read it directly
+    # (no copy) and write the smoothed result to a distinct file so the source
+    # is never mutated.
     in_image_path = subj.paths.seg_anatomy_refined
-    coarse_in_path = subj.paths.anatomy_dir / f'{subj.patient_id}_anatomy_refined_coarse.nii.gz'
-    resampled_path = subj.paths.anatomy_dir / f'{subj.patient_id}_anatomy_refined_resampled.nii.gz'
-    out = subj.paths.seg_anatomy_refined
-
-    shutil.copy2(in_image_path, coarse_in_path)
-    logger.info(f'Copied: {in_image_path.name} to {coarse_in_path.name}')
     
+    resampled_path = subj.paths.anatomy_dir / f'{subj.patient_id}_anatomy_resampled.nrrd'
+    out = subj.paths.seg_anatomy_smooth
+
+    if not in_image_path.exists():
+        raise FileNotFoundError(
+            f"Refined segmentation not found: {in_image_path}. "
+            f"Run sandbox/refine_biv.py first."
+        )
+
+    if out.exists() and not args.force:
+        logger.info("smooth skip: %s exists (use --force).", out.name)
+        return
+
     aux_in = resample_to_isotropic(
-        image=load_image(coarse_in_path),
+        image=load_image(in_image_path),
         target_spacing=args.resample_spacing,
         interpolator=PyCemrgInterp.nearest,
     )
-    save_image(aux_in, resampled_path)
+
+    logger.info("Resampled %s -> %s (%.3f mm isotropic).. Saving... ",
+                in_image_path.name, resampled_path.name, args.resample_spacing)
+    
+    save_image(
+        keep_largest_structure(aux_in), 
+        resampled_path,
+    )
 
     params = SmoothSegmentationParameters(
-        resolution=args.smooth_resolution, 
-        fuzz=args.smooth_fuzz, 
+        resolution=args.smooth_resolution,
+        fuzz=args.smooth_fuzz,
         padding=args.smooth_padding,
     )
 
     job = SmoothSegmentationJob(
         in_image = resampled_path,
         out_image= out,
-        tags = get_labels_plain(aux_in),
+        tags = get_labels_plain(image=aux_in, remove_bck_label=True, background_label=0),
         params=params,
     )
 
@@ -243,4 +274,37 @@ def main() -> None:
         env_path=(args.segtools_env / ".venv/bin/activate" )
     )
 
-    out_path = runner.segsmooth(job=job)
+    if args.dry_run:
+        runner.dry_run(job=job)
+        return
+
+    runner.segsmooth(job=job)
+    logger.info("smooth done: %s", out)
+
+if __name__ == "__main__" : 
+    parser = argparse.ArgumentParser(description=__doc__, 
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("-r", "--root", default=None,
+                   help="Data folder to anchor on (config found inside it).")
+    parser.add_argument("-c", "--config", default=None, help="Explicit config path.")
+    parser.add_argument("-p", "--patient-id", required=True, help="Subject id.")
+
+    parser.add_argument("--resample-spacing", type=float, default=0.5,
+                        help="Isotropic spacing (mm) after resampling the refined image.")
+    parser.add_argument("--smooth-resolution", type=float, default=0.25,
+                        help="Isotropic resolution (mm) for segsmooth (-r).")
+    parser.add_argument("--smooth-fuzz", type=float, default=3.0,
+                        help="segsmooth fuzz factor (--fuzz-factor).")
+    parser.add_argument("--smooth-padding", type=int, default=0,
+                        help="segsmooth padding (0 means no padding, recommended).")
+
+    parser.add_argument("--force", action="store_true",
+                       help="Re-run even if the smooth output exists.")
+    parser.add_argument("--dry-run", action="store_true", 
+                        help="Resamples image and shows the segsmooth command to run")
+
+    parser.add_argument("-e", "--segtools-env", type=Path, required=True,
+                        help="segtools installation dir (contains .venv/bin/activate).")
+    args = parser.parse_args()
+
+    main(args)

@@ -45,9 +45,19 @@ _MESH_DIRNAME = "heart_mesh"
 # --------------------------------------------------------------------- #
 # Paths (sandbox-local; not yet in the Subject contract)                 #
 # --------------------------------------------------------------------- #
+def mesh_source(subj: Subject) -> Path:
+    """The segmentation to mesh: prefer the segsmooth output, else the refined.
+
+    sandbox/smooth_refined.py writes seg_anatomy_smooth as a distinct file; when
+    it's present it supersedes the coarse refined seg. Smoothing stays optional.
+    """
+    smooth = subj.paths.seg_anatomy_smooth
+    return smooth if smooth.exists() else subj.paths.seg_anatomy_refined
+
+
 def inr_path(subj: Subject) -> Path:
-    """<anatomy>/<id>_anatomy_refined.inr — beside the refined segmentation."""
-    name = subj.paths.seg_anatomy_refined.name
+    """<anatomy>/<mesh-source-stem>.inr — beside the segmentation being meshed."""
+    name = mesh_source(subj).name
     stem = name[: -len(".nii.gz")] if name.endswith(".nii.gz") else Path(name).stem
     return subj.paths.anatomy_dir / f"{stem}.inr"
 
@@ -62,14 +72,15 @@ def mesh_dir(subj: Subject) -> Path:
 # --------------------------------------------------------------------- #
 def to_inr(subj: Subject, force: bool = False) -> Path:
     """Convert the refined segmentation to .inr for meshtools3d."""
-    src = subj.paths.seg_anatomy_refined
+    src = mesh_source(subj)
     dst = inr_path(subj)
     if dst.exists() and not force:
         logger.info("convert skip: %s exists (use --force).", dst.name)
         return dst
     if not src.exists():
         raise FileNotFoundError(
-            f"Refined segmentation not found: {src}. Run sandbox/refine_biv.py first."
+            f"No segmentation to mesh: {src}. Run sandbox/refine_biv.py "
+            f"(and optionally sandbox/smooth_refined.py) first."
         )
 
     image = load_image(src)

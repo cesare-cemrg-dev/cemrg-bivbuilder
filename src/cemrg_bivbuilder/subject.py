@@ -60,7 +60,8 @@ class SubjectPaths:
     cine_lax4: Path                    # <anatomy_dir>/<cine_lax4_name>  (user-dropped)
     seg_whole_heart: Path              # <anatomy_dir>/<id>_whole_heart_segmentation.nii.gz
     seg_whole_heart_label4_handled: Path  # <anatomy_dir>/<id>_whole_heart_label4_handled.nii.gz
-    seg_anatomy_refined: Path          # <anatomy_dir>/<id>_anatomy_refined.nii.gz  (mesh-ready)
+    seg_anatomy_refined: Path          # <anatomy_dir>/<id>_anatomy_refined.nii.gz  (refine output; coarse mesh source)
+    seg_anatomy_smooth: Path           # <anatomy_dir>/<id>_anatomy_smooth.nrrd  (segsmooth output — NRRD only; preferred mesh source)
     # CardioForm source-label registry (LabelMapper's source side). Two scopes:
     # the project default, and a per-subject override for when CardioForm emits
     # different integers for this subject (missing labels, or swapped ones).
@@ -214,6 +215,9 @@ class Subject:
             ),
             seg_anatomy_refined=(
                 anatomy_dir / f"{self.patient_id}_anatomy_refined.nii.gz"
+            ),
+            seg_anatomy_smooth=(
+                anatomy_dir / f"{self.patient_id}_anatomy_smooth.nrrd"
             ),
             anatomy_labels_project=(
                 config_dir / self.anatomy_config_dirname / self.anatomy_labels_name
