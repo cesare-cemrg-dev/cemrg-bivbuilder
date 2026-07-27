@@ -25,6 +25,17 @@ print(labels.label_inventory(subj.paths.seg_whole_heart))
 print(labels.resolve_label_registry(subj))
 ```
 
+## Promoted prototypes
+
+`refine_biv.py` and `smooth_refined.py` have been promoted into the CLI —
+run **`bivbuilder-anatomy refine`** and **`bivbuilder-anatomy smooth`**
+(handlers in `pipeline/anatomy.py`), not the sandbox scripts. The scripts are
+kept as a frozen reference; the CLI is the supported path and may diverge.
+`mesh_biv.py` is still a prototype (native meshing lands in Phase D).
+
+In the anatomy arm, `smooth` is optional but **recommended in practice**
+(near-compulsory for a usable mesh): `segment -> refine -> smooth -> mesh`.
+
 ## Conventions
 
 - Contents are gitignored except this README — commit nothing by default.
