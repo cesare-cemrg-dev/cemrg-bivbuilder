@@ -27,6 +27,11 @@ data_root: ./data
 meshtool_dir: /opt/meshtool/bin
 # carp_install_dir: /opt/CARPentry_ICL_latest
 
+# segtools install dir (`anatomy smooth` only). The directory that holds
+# `.venv/bin/activate` (sourced to put segsmooth on PATH). Fails loudly if
+# `anatomy smooth` runs without it.
+# segtools_dir: /opt/segtools
+
 # Optional layout overrides (defaults shown). Set these when your on-disk
 # directory names diverge from the defaults -- common case for legacy data.
 #
@@ -74,3 +79,12 @@ anatomy:
   device: cpu            # "cpu" | "cuda" | "auto"  (CLI --device / --gpu override)
   use_gpu: false         # true adds --gpus=all (requires a GPU image you build)
   merge_label4: true     # true: merge CardioForm label 4 into RV blood pool; false: drop
+
+# Smooth stage (`anatomy smooth`): resample + segsmooth the refined seg. All
+# optional; defaults shown. resample_spacing / smooth_resolution are also
+# exposed as --resample-spacing / --smooth-resolution (CLI overrides config).
+smooth:
+  resample_spacing: 0.5    # isotropic mm after resampling the refined seg
+  smooth_resolution: 0.25  # segsmooth -r (isotropic mm)
+  fuzz: 3.0                # segsmooth --fuzz-factor
+  padding: 0               # segsmooth --padding (0 = none, recommended)

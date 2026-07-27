@@ -131,6 +131,10 @@ class Subject:
     # `carp_install_dir` (a CARPentry install) overrides it when set.
     meshtool_dir: Path | None = None
     carp_install_dir: Path | None = None
+    # segtools install dir (holds `.venv/bin/activate`); only `anatomy smooth`
+    # needs it, and it fails loudly there if unset. Same transitional seam as
+    # the meshtool fields above.
+    segtools_dir: Path | None = None
 
     # Layout overrides -- subject data side
     cvi42wsx_dirname: str = "cvi42wsx"
@@ -270,6 +274,24 @@ class AnatomyParams:
 
 
 # --------------------------------------------------------------------- #
+# Smooth params (anatomy smooth)                                         #
+# --------------------------------------------------------------------- #
+@dataclass(frozen=True)
+class SmoothParams:
+    """Run-knobs for ``anatomy smooth`` (resample + segsmooth of the refined seg).
+
+    ``resample_spacing`` / ``smooth_resolution`` are the two spacing levers users
+    routinely turn (exposed as CLI flags); ``fuzz`` / ``padding`` are segsmooth
+    tuning knobs that live in config only. All isotropic (mm).
+    """
+
+    resample_spacing: float = 0.5      # isotropic spacing after resampling refined
+    smooth_resolution: float = 0.25    # segsmooth -r (isotropic)
+    fuzz: float = 3.0                  # segsmooth --fuzz-factor
+    padding: int = 0                   # segsmooth --padding (0 = none, recommended)
+
+
+# --------------------------------------------------------------------- #
 # Helpers (module-level so Subject stays pure)                           #
 # --------------------------------------------------------------------- #
 _DATA_DIRS_TO_CREATE = (
@@ -305,6 +327,7 @@ def to_json(subj: Subject, filepath: Path | None = None) -> str:
         "carp_install_dir": (
             str(subj.carp_install_dir) if subj.carp_install_dir else None
         ),
+        "segtools_dir": str(subj.segtools_dir) if subj.segtools_dir else None,
         "paths": {
             k: str(v) if isinstance(v, Path) else v
             for k, v in asdict(subj.paths).items()

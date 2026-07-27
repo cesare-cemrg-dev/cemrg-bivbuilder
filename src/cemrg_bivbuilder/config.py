@@ -11,7 +11,12 @@ from pathlib import Path
 import yaml
 
 from cemrg_bivbuilder import registry
-from cemrg_bivbuilder.subject import AnatomyParams, DetectionParams, Subject
+from cemrg_bivbuilder.subject import (
+    AnatomyParams,
+    DetectionParams,
+    SmoothParams,
+    Subject,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -162,6 +167,8 @@ def load_subject(patient_id: str | None = None,
         runner_cfg["carp_install_dir"] = (
             Path(cfg["carp_install_dir"]).expanduser().resolve()
         )
+    if cfg.get("segtools_dir"):
+        runner_cfg["segtools_dir"] = Path(cfg["segtools_dir"]).expanduser().resolve()
 
     overrides = {k: cfg[k] for k in _SUBJECT_LAYOUT_KEYS if k in cfg}
 
@@ -224,6 +231,17 @@ def load_anatomy_params(config_path: Path | None = None) -> AnatomyParams:
         device=ana.get("device", "cpu"),
         use_gpu=bool(ana.get("use_gpu", False)),
         merge_label4=bool(ana.get("merge_label4", True)),
+    )
+
+
+def load_smooth_params(config_path: Path | None = None) -> SmoothParams:
+    """Read the optional ``smooth:`` block. Defaults match SmoothParams."""
+    sm = _read(config_path).get("smooth", {}) or {}
+    return SmoothParams(
+        resample_spacing=float(sm.get("resample_spacing", 0.5)),
+        smooth_resolution=float(sm.get("smooth_resolution", 0.25)),
+        fuzz=float(sm.get("fuzz", 3.0)),
+        padding=int(sm.get("padding", 0)),
     )
 
 
@@ -413,6 +431,25 @@ def anatomy_params_from_cli(config_path: Path | str,
         device=dev,
         use_gpu=gpu,
         merge_label4=base.merge_label4,
+    )
+
+
+def smooth_params_from_cli(config_path: Path | str,
+                           resample_spacing: float | None = None,
+                           smooth_resolution: float | None = None) -> SmoothParams:
+    """Build SmoothParams from the config block + click spacing overrides.
+
+    Only the two spacing levers are overridable at the CLI; ``fuzz``/``padding``
+    stay config-only.
+    """
+    base = load_smooth_params(config_path=config_path)
+    return SmoothParams(
+        resample_spacing=(resample_spacing if resample_spacing is not None
+                          else base.resample_spacing),
+        smooth_resolution=(smooth_resolution if smooth_resolution is not None
+                           else base.smooth_resolution),
+        fuzz=base.fuzz,
+        padding=base.padding,
     )
 
 

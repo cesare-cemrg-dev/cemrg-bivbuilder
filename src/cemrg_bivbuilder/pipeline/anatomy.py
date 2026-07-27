@@ -1,24 +1,49 @@
 """Anatomy arm orchestration (the process handlers behind ``bivbuilder-anatomy``).
 
-Phase 1 ships ``segment`` — CardioForm ``full_pipeline`` in Docker on the three
-CINE views, writing ``subj.paths.seg_whole_heart``. Scientific logic stays in
-CardioForm; this is I/O, Docker command construction, path wiring, sequencing.
+- ``segment`` — CardioForm ``full_pipeline`` in Docker on the three CINE views,
+  writing ``subj.paths.seg_whole_heart``.
+- ``refine`` — Stage B: ``biventricular_basic`` over the whole-heart seg into a
+  mesh-ready biventricular label map (``seg_anatomy_refined``).
+- ``smooth`` — resample + segsmooth the refined seg into ``seg_anatomy_smooth``
+  (optional, but recommended in practice; the mesh step prefers it).
+- ``mesh`` — Phase D (native biv tet mesh; still stubbed).
 
-``refine`` (Stage B) is deferred (hand-coded later); ``mesh`` is Phase D.
+Scientific logic stays in CardioForm / ``pycemrg-image-analysis`` / segtools;
+this module is I/O, command construction, path wiring, sequencing. The heavy
+``pycemrg-image-analysis``/segtools imports are kept **local to ``refine`` /
+``smooth``** so ``segment`` keeps importing (and running) even if the
+image-analysis extras are unavailable.
 """
 from __future__ import annotations
 
+import json
 import logging
 import os
+import subprocess
+from dataclasses import dataclass
 from pathlib import Path
 
 from pycemrg.system import CommandRunner
 
-from cemrg_bivbuilder.subject import AnatomyParams, Subject, create_workspace
+from cemrg_bivbuilder.subject import (
+    AnatomyParams,
+    SmoothParams,
+    Subject,
+    create_workspace,
+)
 from cemrg_bivbuilder.io import load_nib_image, save_nib_image
 from cemrg_bivbuilder.core import flip_content
+from cemrg_bivbuilder.pipeline.labels import expected_scheme, resolve_label_registry
 
 logger = logging.getLogger("anatomy")
+
+# CardioForm structures that survive into the mesh-ready refined output. NOT
+# derivable from the recipe: a project decision about which *input* anatomy to
+# keep (LA/RA/Ao/PA feed valve creation but are dropped from the result).
+# Everything else kept is derived from what the steps actually produced.
+_STRUCTURAL_KEEP = ["LV_BP_label", "LV_myo_label", "RV_BP_label"]
+_TARGET_LABELS_FILE = "labels.yaml"
+_PARAMETERS_FILE = "parameters.json"
 
 
 def _flipped_sax_path(subj: Subject) -> Path:
@@ -102,4 +127,507 @@ def segment(subj: Subject, params: AnatomyParams, force: bool = False,
                 params.device, params.use_gpu)
     (runner or CommandRunner(logger=logger)).run(cmd, expected_outputs=[out])
     logger.info("segment done: %s", out.name)
+    return out
+
+
+# --------------------------------------------------------------------- #
+# refine (Stage B) — biventricular_basic over the whole-heart seg        #
+# --------------------------------------------------------------------- #
+def _label_values(image) -> set[int]:
+    """Distinct label values present in a sitk image."""
+    import numpy as np
+    import SimpleITK as sitk
+
+    return {int(v) for v in np.unique(sitk.GetArrayFromImage(image))}
+
+
+def _ensure_bundle(cfg_dir: Path, recipe) -> None:
+    """Scaffold labels.yaml / parameters.json / semantic_maps/ if absent."""
+    from pycemrg_image_analysis.scaffolding import ImageAnalysisScaffolder
+
+    cfg_dir.mkdir(parents=True, exist_ok=True)
+    if (cfg_dir / _TARGET_LABELS_FILE).exists():
+        logger.info("Config bundle present: %s", cfg_dir)
+        return
+    logger.info("Scaffolding config bundle into %s", cfg_dir)
+    ImageAnalysisScaffolder().scaffold_components(
+        output_dir=cfg_dir,
+        component_names=recipe.required_schematics,
+        overwrite=False,
+    )
+
+
+def _load_semantic_map(cfg_dir: Path, component_name: str, role_enum) -> dict:
+    """Load a component's semantic map JSON, keyed by the given role enum."""
+    map_path = cfg_dir / "semantic_maps" / f"{component_name}.json"
+    if not map_path.exists():
+        raise FileNotFoundError(f"Semantic map not found: {map_path}")
+    with map_path.open() as f:
+        raw = json.load(f)
+    return {role_enum[k]: v for k, v in raw.items()}
+
+
+def _build_valve_contract(component_name, current_image, builder, semantic_map):
+    """Assemble a ValveCreationContract from a parsed valve semantic map."""
+    from pycemrg_image_analysis.logic import (
+        ApplicationStep,
+        ValveCreationContract,
+        ValveRule,
+        ValveSemanticRole,
+    )
+    from pycemrg_image_analysis.utilities import MaskOperationMode
+
+    application_steps = [
+        ApplicationStep(
+            mode=MaskOperationMode[step["MODE"]],
+            rule_label_names=step["RULE_LABEL_NAMES"],
+        )
+        for step in semantic_map[ValveSemanticRole.APPLICATION_STEPS]
+    ]
+    rule = ValveRule(
+        structure_a_name=semantic_map[ValveSemanticRole.STRUCTURE_A_NAME],
+        structure_b_name=semantic_map[ValveSemanticRole.STRUCTURE_B_NAME],
+        target_valve_name=semantic_map[ValveSemanticRole.TARGET_VALVE_NAME],
+        intersection_thickness_parameter_name=semantic_map[
+            ValveSemanticRole.INTERSECTION_THICKNESS_PARAMETER_NAME
+        ],
+        application_steps=application_steps,
+    )
+    base = builder.build_valve_contract(output_name=f"seg_{component_name}")
+    return ValveCreationContract(
+        input_image=current_image,
+        rule=rule,
+        label_manager=base.label_manager,
+        parameters=base.parameters,
+        output_path=base.output_path,
+    )
+
+
+def _handle_label4(subj: Subject, merge: bool) -> None:
+    """Resolve CardioForm label 4 (MYO septum) before remapping."""
+    from pycemrg_image_analysis.utilities import load_image, relabel_image, save_image
+
+    action = "merging into RV blood pool" if merge else "dropping to background"
+    logger.info("Label 4 (MYO septum): %s.", action)
+    image = load_image(subj.paths.seg_whole_heart)
+    image = relabel_image(image, {4: 3} if merge else {4: 0})
+    save_image(image, subj.paths.seg_whole_heart_label4_handled)
+
+
+def _log_remap(registry_path: Path, target_path: Path, mapping: dict) -> None:
+    """Log the remap and warn on names that exist on only one side.
+
+    LabelMapper matches BY NAME; a name with no counterpart never appears in the
+    mapping, so its voxels are left un-remapped. That silence is what makes a
+    swapped/missing CardioForm label hard to spot.
+    """
+    logger.info("CardioForm -> refinement remap (source:target): %s", mapping)
+    source_names = set(expected_scheme(registry_path))
+    target_names = set(expected_scheme(target_path))
+    if not source_names or not target_names:
+        logger.warning("Could not read label names for the remap check "
+                       "(source=%d, target=%d names).",
+                       len(source_names), len(target_names))
+        return
+    unmatched = sorted(source_names - target_names)
+    if unmatched:
+        logger.warning(
+            "Source labels with NO target of the same name (NOT remapped): %s",
+            unmatched,
+        )
+    missing = sorted(target_names - source_names)
+    if missing:
+        logger.info("Target labels absent from the source registry "
+                    "(expected for step outputs): %s", missing)
+
+
+def _resolve_registry(subj: Subject) -> Path:
+    """Per-subject registry wins over the project default; error if neither."""
+    registry_path = resolve_label_registry(subj)
+    if registry_path is None:
+        raise FileNotFoundError(
+            "No CardioForm label registry found. Looked for:\n"
+            f"  {subj.paths.anatomy_labels_subject}  (subject override)\n"
+            f"  {subj.paths.anatomy_labels_project}  (project default)\n"
+            "Run `bivbuilder config init --root <root>` to seed the default."
+        )
+    scope = ("subject override"
+             if registry_path == subj.paths.anatomy_labels_subject
+             else "project default")
+    logger.info("Source label registry: %s  [%s]", registry_path, scope)
+    return registry_path
+
+
+def _run_create(step, working, cfg_dir, target_labels, parameters, myo_logic):
+    """Dispatch a recipe 'create' step (myocardium wall growing)."""
+    from pycemrg_image_analysis.logic import MyocardiumSemanticRole
+    from pycemrg_image_analysis.utilities.label_tools import check_required_labels
+
+    smap = _load_semantic_map(cfg_dir, step.component_name, MyocardiumSemanticRole)
+    source_name = smap[MyocardiumSemanticRole.SOURCE_BLOOD_POOL_NAME]
+    ok, missing = check_required_labels(working, {target_labels.get_value(source_name)})
+    if not ok:
+        logger.warning("  Skipping '%s': missing label(s) %s",
+                       step.component_name, missing)
+        return working
+    logger.info("  create: %s", step.component_name)
+    return myo_logic.create_from_semantic_map(
+        input_image=working,
+        label_manager=target_labels,
+        parameters=parameters,
+        semantic_map=smap,
+    )
+
+
+def _run_valve(step, working, cfg_dir, target_labels, builder, valve_logic):
+    """Dispatch a recipe 'valve' step."""
+    from pycemrg_image_analysis.logic import ValveSemanticRole
+    from pycemrg_image_analysis.utilities.label_tools import check_required_labels
+
+    smap = _load_semantic_map(cfg_dir, step.component_name, ValveSemanticRole)
+    required = {
+        target_labels.get_value(smap[ValveSemanticRole.STRUCTURE_A_NAME]),
+        target_labels.get_value(smap[ValveSemanticRole.STRUCTURE_B_NAME]),
+    }
+    ok, missing = check_required_labels(working, required)
+    if not ok:
+        logger.warning("  Skipping '%s': missing label(s) %s",
+                       step.component_name, missing)
+        return working
+    logger.info("  valve: %s", step.component_name)
+    builder.update_input_image(working)
+    contract = _build_valve_contract(step.component_name, working, builder, smap)
+    return valve_logic.create_from_rule(contract)
+
+
+def refine(subj: Subject, params: AnatomyParams,
+           recipe_name: str = "biventricular_basic",
+           force: bool = False) -> Path:
+    """Refine a CardioForm whole-heart seg into a mesh-ready biv label map.
+
+    Idempotent on its output. Steps run in recipe order; unknown/unwired step
+    types are a loud error (they were silently dropped in the legacy script 6).
+    """
+    from pycemrg.data.labels import LabelManager, LabelMapper
+    from pycemrg_image_analysis.logic import (
+        MyocardiumLogic,
+        MyocardiumPathBuilder,
+        ValveLogic,
+    )
+    from pycemrg_image_analysis.recipes import get_recipe
+    from pycemrg_image_analysis.utilities import (
+        keep_labels_by_name,
+        load_image,
+        relabel_image,
+        save_image,
+    )
+    from pycemrg_image_analysis.utilities.label_tools import check_required_labels
+
+    out = subj.paths.seg_anatomy_refined
+    if out.exists() and not force:
+        logger.info("refine skip: %s exists (use --force to re-run).", out.name)
+        return out
+    if not subj.paths.seg_whole_heart.exists():
+        raise FileNotFoundError(
+            f"CardioForm segmentation not found: {subj.paths.seg_whole_heart}. "
+            "Run `bivbuilder-anatomy segment` first."
+        )
+
+    recipe = get_recipe(recipe_name)  # raises KeyError on an unknown name
+    logger.info("Recipe: %s (%d steps)", recipe.name, len(recipe.steps))
+
+    cfg_dir = subj.paths.anatomy_config_dir
+    _ensure_bundle(cfg_dir, recipe)
+    registry_path = _resolve_registry(subj)
+
+    _handle_label4(subj, merge=params.merge_label4)
+
+    source_labels = LabelManager(config_path=registry_path)
+    target_labels = LabelManager(config_path=cfg_dir / _TARGET_LABELS_FILE)
+    with (cfg_dir / _PARAMETERS_FILE).open() as f:
+        parameters = json.load(f)
+
+    mapping = LabelMapper(
+        source=source_labels, target=target_labels
+    ).get_source_to_target_mapping()
+    _log_remap(registry_path, cfg_dir / _TARGET_LABELS_FILE, mapping)
+
+    working = relabel_image(
+        load_image(subj.paths.seg_whole_heart_label4_handled), mapping
+    )
+
+    # Wall growing uses physical-space distance maps: wrong spacing silently
+    # yields wrong wall thicknesses, so make the spacing visible.
+    logger.info("Image spacing (mm): %s | size: %s",
+                working.GetSpacing(), working.GetSize())
+
+    before = _label_values(working)
+    logger.info("Labels after remap: %s", sorted(before))
+
+    labels_out_dir = subj.paths.anatomy_dir / "labels"
+    labels_out_dir.mkdir(parents=True, exist_ok=True)
+    builder = MyocardiumPathBuilder(
+        output_dir=labels_out_dir,
+        label_manager=target_labels,
+        parameters=parameters,
+        input_image=working,
+    )
+    myo_logic = MyocardiumLogic()
+    valve_logic = ValveLogic()
+
+    # Ordered dispatch: recipe order, not grouped by type.
+    for step in recipe.steps:
+        if step.step_type == "create":
+            working = _run_create(step, working, cfg_dir, target_labels,
+                                  parameters, myo_logic)
+        elif step.step_type == "valve":
+            working = _run_valve(step, working, cfg_dir, target_labels,
+                                 builder, valve_logic)
+        elif step.step_type in ("ring", "push"):
+            # Deliberately not wired: neither is in biventricular_basic, and
+            # push takes explicit label ints (no semantic map) with no test
+            # data. Loud beats the old silent drop.
+            raise NotImplementedError(
+                f"Step type '{step.step_type}' (component '{step.component_name}') "
+                f"is not wired yet — recipe '{recipe.name}' needs it. Only "
+                f"'create' and 'valve' are supported."
+            )
+        else:
+            raise ValueError(
+                f"Unknown step type '{step.step_type}' in recipe '{recipe.name}'."
+            )
+
+    # Derive the kept set: structural inputs we keep + whatever the steps made.
+    produced = _label_values(working) - before
+    produced_names = []
+    for value in sorted(produced):
+        try:
+            produced_names.append(target_labels.get_name(value))
+        except Exception:  # noqa: BLE001 - unnamed label shouldn't kill the run
+            logger.warning("Produced label %d has no name in %s; keeping it "
+                           "is not possible by name.", value, _TARGET_LABELS_FILE)
+    logger.info("Steps produced: %s", produced_names or "(no new labels)")
+
+    keep_names = list(dict.fromkeys(_STRUCTURAL_KEEP + produced_names))
+    logger.info("Keeping: %s", keep_names)
+
+    required = {target_labels.get_value(n) for n in keep_names}
+    ok, missing = check_required_labels(working, required)
+    if ok:
+        logger.info("Final label validation passed.")
+    else:
+        logger.warning("Refined segmentation incomplete; missing: %s. "
+                       "Saving partial.", missing)
+
+    working = keep_labels_by_name(
+        image=working, label_names=keep_names, label_manager=target_labels
+    )
+    save_image(working, out)
+    logger.info("refine done: %s", out)
+    return out
+
+
+# --------------------------------------------------------------------- #
+# smooth — resample + segsmooth the refined seg                          #
+# --------------------------------------------------------------------- #
+@dataclass
+class SmoothSegmentationParameters:
+    """segsmooth argv-building knobs (isotropic values expanded to tokens)."""
+
+    resolution: float = 0.15
+    fuzz: float = 3.0
+    padding: int = 0
+
+    def _parameter_tokens(self, param, size_vector) -> list[str]:
+        """Expand a scalar or length-``size_vector`` value into argv tokens.
+
+        Returns one string per value so each becomes a separate argv element
+        (segsmooth runs shell-free: ``-r RES RES RES`` needs three tokens).
+        """
+        if isinstance(param, (float, int)):
+            parameter = [param] * size_vector
+        elif len(param) == size_vector:
+            parameter = param
+        else:
+            raise ValueError(
+                f"Parameter must be a single value or a list of {size_vector}: {param!r}"
+            )
+        return [str(p) for p in parameter]
+
+    def parse_resolution(self) -> list[str]:
+        return self._parameter_tokens(self.resolution, 3)
+
+    def parse_fuzz(self) -> list[str]:
+        return self._parameter_tokens(self.fuzz, 1)
+
+    def parse_padding(self) -> list[str]:
+        return self._parameter_tokens(self.padding, 3)
+
+
+@dataclass
+class SmoothSegmentationJob:
+    in_image: Path
+    out_image: Path
+    tags: list[int]
+    params: SmoothSegmentationParameters
+
+    def tags_to_tokens(self) -> list[str]:
+        return [str(tag) for tag in self.tags]
+
+
+class SegtoolsEnvironmentError(RuntimeError):
+    pass
+
+
+class SegtoolsRunner:
+    """Runs a segtools binary (segsmooth) inside its own sourced venv env."""
+
+    def __init__(self, runner: CommandRunner, env_path,
+                 logger: logging.Logger | None = None):
+        self.runner = runner
+        self.env_path = Path(env_path).expanduser().resolve()
+        self.logger = logger or logging.getLogger(__name__)
+
+        if not self.env_path.exists():
+            raise FileNotFoundError(
+                f"segtools config file not found: {self.env_path}\n"
+                f"This file should be generated during segtools installation.\n"
+                f"Expected location: <segtools_installation_dir>/.venv/bin/activate"
+            )
+
+        self.logger.info("SegtoolsRunner initialized with config: %s", self.env_path)
+        self._segtools_env: dict[str, str] | None = None
+
+    def _load_environment(self) -> dict[str, str]:
+        self.logger.debug("Loading segtools environment")
+        env_cmd = f'source "{self.env_path}" && env'
+        try:
+            result = subprocess.run(
+                env_cmd, shell=True, executable="/bin/bash",
+                capture_output=True, text=True, check=True,
+            )
+        except subprocess.CalledProcessError as e:
+            raise SegtoolsEnvironmentError(
+                f"Could not load segtools environment from {self.env_path}.\n"
+                f"Stderr: {e.stderr}"
+            ) from e
+
+        env_segtools: dict[str, str] = {}
+        for line in result.stdout.splitlines():
+            if "=" in line:
+                key, value = line.split("=", 1)
+                env_segtools[key] = value
+
+        missing_vars = [v for v in ("PATH", "VIRTUAL_ENV") if v not in env_segtools]
+        if missing_vars:
+            self.logger.error(
+                "segtools environment is missing required variables: %s", missing_vars
+            )
+            raise SegtoolsEnvironmentError(
+                f"segtools environment incomplete. Missing variables: {missing_vars}\n"
+                f"The environment folder/file may be corrupted or incomplete."
+            )
+        self.logger.info(
+            "segtools environment loaded successfully with %d variables",
+            len(env_segtools),
+        )
+        return env_segtools
+
+    @property
+    def segtools_env(self) -> dict[str, str]:
+        if self._segtools_env is None:
+            self._segtools_env = self._load_environment()
+        return self._segtools_env
+
+    def _build_command(self, job: SmoothSegmentationJob) -> list[str]:
+        return [
+            "segsmooth",
+            "-l", *job.tags_to_tokens(),
+            "--fuzz-factor", *job.params.parse_fuzz(),
+            "-r", *job.params.parse_resolution(),
+            "--padding", *job.params.parse_padding(),
+            "--voxel-units",
+            job.in_image,
+            job.out_image,
+        ]
+
+    def dry_run(self, job: SmoothSegmentationJob) -> None:
+        self.runner.dry_run(cmd=self._build_command(job))
+
+    def segsmooth(self, job: SmoothSegmentationJob) -> str:
+        return self.runner.run(
+            cmd=self._build_command(job),
+            expected_outputs=[job.out_image],
+            env=self.segtools_env,
+        )
+
+
+def smooth(subj: Subject, params: SmoothParams,
+           force: bool = False, dry_run: bool = False) -> Path:
+    """Resample + segsmooth the refined seg into ``seg_anatomy_smooth``.
+
+    Reads ``seg_anatomy_refined`` (never mutates it) and writes a distinct NRRD.
+    Idempotent on its output. Requires ``subj.segtools_dir``.
+    """
+    from pycemrg_image_analysis.utilities import (
+        PyCemrgInterp,
+        get_labels_plain,
+        keep_largest_structure,
+        load_image,
+        resample_to_isotropic,
+        save_image,
+    )
+
+    in_image_path = subj.paths.seg_anatomy_refined
+    resampled_path = (
+        subj.paths.anatomy_dir / f"{subj.patient_id}_anatomy_resampled.nrrd"
+    )
+    out = subj.paths.seg_anatomy_smooth
+
+    if not in_image_path.exists():
+        raise FileNotFoundError(
+            f"Refined segmentation not found: {in_image_path}. "
+            "Run `bivbuilder-anatomy refine` first."
+        )
+    if out.exists() and not force:
+        logger.info("smooth skip: %s exists (use --force).", out.name)
+        return out
+    if subj.segtools_dir is None:
+        raise ValueError(
+            "segtools_dir is not configured. Set `segtools_dir` in config.yaml "
+            "(dir holding .venv/bin/activate) — `anatomy smooth` needs it."
+        )
+
+    aux_in = resample_to_isotropic(
+        image=load_image(in_image_path),
+        target_spacing=params.resample_spacing,
+        interpolator=PyCemrgInterp.nearest,
+    )
+    logger.info("Resampled %s -> %s (%.3f mm isotropic).",
+                in_image_path.name, resampled_path.name, params.resample_spacing)
+    save_image(keep_largest_structure(aux_in), resampled_path)
+
+    job = SmoothSegmentationJob(
+        in_image=resampled_path,
+        out_image=out,
+        tags=get_labels_plain(image=aux_in, remove_bck_label=True, background_label=0),
+        params=SmoothSegmentationParameters(
+            resolution=params.smooth_resolution,
+            fuzz=params.fuzz,
+            padding=params.padding,
+        ),
+    )
+
+    runner = SegtoolsRunner(
+        runner=CommandRunner(logger=logger),
+        env_path=Path(subj.segtools_dir) / ".venv/bin/activate",
+        logger=logger,
+    )
+
+    if dry_run:
+        runner.dry_run(job=job)
+        return out
+
+    runner.segsmooth(job=job)
+    logger.info("smooth done: %s", out)
     return out

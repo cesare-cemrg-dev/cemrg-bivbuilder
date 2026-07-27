@@ -71,9 +71,18 @@ _ANATOMY_SEGMENT: list[ConfigKey] = [
     ConfigKey("anatomy.use_gpu", False, "adds --gpus=all"),
     ConfigKey("anatomy.merge_label4", True, "merge label 4 into RV BP (else drop)"),
 ]
-# refine is DEFERRED (hand-coded later); registered so `status`/`validate` know it.
+# refine reuses AnatomyParams (merge_label4) declared under segment above.
 _ANATOMY_REFINE: list[ConfigKey] = [
     ConfigKey("anatomy_config_dirname", "anatomy", "refinement config subdir under config/"),
+]
+# smooth: resample + segsmooth of the refined seg. Spacing levers are also CLI
+# flags; fuzz/padding are config-only. segtools_dir is the install location.
+_ANATOMY_SMOOTH: list[ConfigKey] = [
+    ConfigKey("segtools_dir", None, "dir holding segtools .venv/bin/activate"),
+    ConfigKey("smooth.resample_spacing", 0.5, "isotropic mm after resample"),
+    ConfigKey("smooth.smooth_resolution", 0.25, "segsmooth -r (isotropic mm)"),
+    ConfigKey("smooth.fuzz", 3.0, "segsmooth --fuzz-factor"),
+    ConfigKey("smooth.padding", 0, "segsmooth --padding (0 = none)"),
 ]
 
 # --- scar arm -----------------------------------------------------------
@@ -103,7 +112,8 @@ _SCAR_TAG: list[ConfigKey] = [
 # mode needs nothing past the common identity/data-root keys.
 MODE_KEYS: dict[tuple[str, str], list[ConfigKey]] = {
     ("anatomy", "segment"): _ANATOMY_SEGMENT,
-    ("anatomy", "refine"): _ANATOMY_REFINE,  # DEFERRED handler
+    ("anatomy", "refine"): _ANATOMY_REFINE,
+    ("anatomy", "smooth"): _ANATOMY_SMOOTH,
     ("anatomy", "mesh"): [],                 # Phase D
     ("scar", "extract"): [],
     ("scar", "detect"): _SCAR_DETECT,
