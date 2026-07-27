@@ -21,7 +21,7 @@ dependencies = [
     "pandas",
     "matplotlib",
     "pyyaml",
-    "pycemrg",
+    "pycemrg>=0.1.3",
     "pycemrg-image-analysis",
     "pycemrg-meshing",
     "pycemrg-model-creation",
