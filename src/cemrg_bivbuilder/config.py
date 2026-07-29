@@ -14,6 +14,7 @@ from cemrg_bivbuilder import registry
 from cemrg_bivbuilder.subject import (
     AnatomyParams,
     DetectionParams,
+    MeshParams,
     SmoothParams,
     Subject,
 )
@@ -146,6 +147,43 @@ def _resolve_data_root(cfg: dict, config_dir: Path,
     return (config_dir / Path(raw).expanduser()).resolve()
 
 
+# Runner-config keys that name a *directory*. The value is what each one is
+# expected to contain, used only to make the "you gave me a file" error
+# actionable -- these are all installs of external tooling, so pointing at the
+# binary instead of its directory is the easy mistake to make.
+_RUNNER_DIR_KEYS: dict[str, str] = {
+    "meshtool_dir": "the meshtool binary",
+    "carp_install_dir": "a CARPentry install (config.sh)",
+    "segtools_dir": "a segtools install (.venv/bin/activate)",
+    "m3d_dir": "the meshtools3d binary",
+}
+
+
+def _resolve_runner_dir(key: str, raw) -> Path:
+    """Expand/resolve a runner-config directory, rejecting a file outright.
+
+    Every one of these keys names a directory that *contains* something. Giving
+    the contained file instead silently composes a path one level too deep
+    (``<binary>/<binary>``), which surfaces much later as a confusing "does not
+    exist" from whichever runner. A file here is unambiguously wrong, so say so
+    now and name the fix.
+
+    A path that does not exist yet is deliberately *allowed*: the config is
+    shared across every mode, and a stale tool path must not break the modes
+    that never touch that tool.
+    """
+    path = Path(raw).expanduser().resolve()
+    if path.is_file():
+        raise ValueError(
+            f"Config key '{key}' points at a file, but it must be the "
+            f"directory holding {_RUNNER_DIR_KEYS[key]}:\n"
+            f"    {key}: {path}\n"
+            f"Did you mean its parent?\n"
+            f"    {key}: {path.parent}"
+        )
+    return path
+
+
 def load_subject(patient_id: str | None = None,
                  config_path: Path | None = None,
                  data_root_override: Path | str | None = None,
@@ -161,14 +199,9 @@ def load_subject(patient_id: str | None = None,
     # Runner config is optional here; script 5 fails loudly if neither is set.
     # carp_install_dir overrides meshtool_dir when both are present.
     runner_cfg = {}
-    if cfg.get("meshtool_dir"):
-        runner_cfg["meshtool_dir"] = Path(cfg["meshtool_dir"]).expanduser().resolve()
-    if cfg.get("carp_install_dir"):
-        runner_cfg["carp_install_dir"] = (
-            Path(cfg["carp_install_dir"]).expanduser().resolve()
-        )
-    if cfg.get("segtools_dir"):
-        runner_cfg["segtools_dir"] = Path(cfg["segtools_dir"]).expanduser().resolve()
+    for key in _RUNNER_DIR_KEYS:
+        if cfg.get(key):
+            runner_cfg[key] = _resolve_runner_dir(key, cfg[key])
 
     overrides = {k: cfg[k] for k in _SUBJECT_LAYOUT_KEYS if k in cfg}
 
@@ -243,6 +276,12 @@ def load_smooth_params(config_path: Path | None = None) -> SmoothParams:
         fuzz=float(sm.get("fuzz", 3.0)),
         padding=int(sm.get("padding", 0)),
     )
+
+
+def load_mesh_params(config_path: Path | None = None) -> MeshParams:
+    """Read the optional ``mesh:`` block. Defaults match MeshParams."""
+    me = _read(config_path).get("mesh", {}) or {}
+    return MeshParams(out_vtk=bool(me.get("out_vtk", False)))
 
 
 # --------------------------------------------------------------------- #
@@ -451,6 +490,22 @@ def smooth_params_from_cli(config_path: Path | str,
         fuzz=base.fuzz,
         padding=base.padding,
     )
+
+
+def parse_par_overrides(items) -> dict[str, dict[str, str]]:
+    """``--set section.key=value`` -> ``{section: {key: value}}``.
+
+    Values stay strings; the ``.par`` schema is string-valued and
+    ``MeshingParameters.set`` validates the section/key (unknown ones raise).
+    """
+    out: dict[str, dict[str, str]] = {}
+    for item in items or []:
+        if "=" not in item or "." not in item.split("=", 1)[0]:
+            raise ValueError(f"--set expects section.key=value, got: {item!r}")
+        path, value = item.split("=", 1)
+        section, key = path.split(".", 1)
+        out.setdefault(section, {})[key] = value
+    return out
 
 
 def detection_params_from_args(args: argparse.Namespace) -> DetectionParams:

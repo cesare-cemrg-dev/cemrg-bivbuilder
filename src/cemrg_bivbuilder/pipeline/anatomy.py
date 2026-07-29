@@ -6,7 +6,8 @@
   mesh-ready biventricular label map (``seg_anatomy_refined``).
 - ``smooth`` — resample + segsmooth the refined seg into ``seg_anatomy_smooth``
   (optional, but recommended in practice; the mesh step prefers it).
-- ``mesh`` — Phase D (native biv tet mesh; still stubbed).
+- ``mesh`` — segmentation -> ``.inr`` -> meshtools3d tet mesh, then a
+  ``meshtool convert`` to VTK.
 
 Scientific logic stays in CardioForm / ``pycemrg-image-analysis`` / segtools;
 this module is I/O, command construction, path wiring, sequencing. The heavy
@@ -27,6 +28,7 @@ from pycemrg.system import CommandRunner
 
 from cemrg_bivbuilder.subject import (
     AnatomyParams,
+    MeshParams,
     SmoothParams,
     Subject,
     create_workspace,
@@ -630,4 +632,163 @@ def smooth(subj: Subject, params: SmoothParams,
 
     runner.segsmooth(job=job)
     logger.info("smooth done: %s", out)
+    return out
+
+
+# --------------------------------------------------------------------- #
+# mesh — refined/smooth seg -> .inr -> meshtools3d tet mesh              #
+# --------------------------------------------------------------------- #
+def mesh_source(subj: Subject) -> Path:
+    """The segmentation to mesh: prefer the smooth output, else the refined.
+
+    ``smooth`` writes ``seg_anatomy_smooth`` as a distinct file; when it is
+    present it supersedes the coarse refined seg. Smoothing stays optional,
+    so this is a runtime check rather than a contract decision — which is why
+    it lives here and not on ``SubjectPaths``.
+    """
+    smooth_seg = subj.paths.seg_anatomy_smooth
+    return smooth_seg if smooth_seg.exists() else subj.paths.seg_anatomy_refined
+
+
+def inr_path(subj: Subject) -> Path:
+    """The ``.inr`` matching whichever segmentation ``mesh_source`` picked."""
+    if mesh_source(subj) == subj.paths.seg_anatomy_smooth:
+        return subj.paths.seg_anatomy_smooth_inr
+    return subj.paths.seg_anatomy_refined_inr
+
+
+def to_inr(subj: Subject, force: bool = False) -> Path:
+    """Convert the segmentation to ``.inr`` — meshtools3d's only input format."""
+    import SimpleITK as sitk
+
+    from pycemrg_image_analysis.utilities import convert_image_to_inr, load_image
+
+    src = mesh_source(subj)
+    dst = inr_path(subj)
+    if dst.exists() and not force:
+        logger.info("convert skip: %s exists (use --force).", dst.name)
+        return dst
+    if not src.exists():
+        raise FileNotFoundError(
+            f"No segmentation to mesh: {src}. Run `bivbuilder-anatomy refine` "
+            f"(and optionally `bivbuilder-anatomy smooth`) first."
+        )
+
+    image = load_image(src)
+    array = sitk.GetArrayFromImage(image)
+    logger.info("Source: %s", src.name)
+    logger.info("  dtype=%s  spacing=%s  size=%s  labels=%s",
+                array.dtype, image.GetSpacing(), image.GetSize(),
+                sorted({int(v) for v in
+                        set(array.flatten()[::max(1, array.size // 10000)])}))
+    # INR headers carry no origin: the image origin is NOT written, so the mesh
+    # comes out in a space translated by exactly this vector. It matters the
+    # moment you fuse the mesh back with anything in image space (e.g. scar).
+    logger.info("  origin=%s  <-- dropped by the INR format", image.GetOrigin())
+
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    convert_image_to_inr(image, dst)  # takes the sitk.Image, not a path
+    logger.info("convert done: %s", dst)
+    return dst
+
+
+def _mesh_overrides(params: MeshParams,
+                    overrides: dict[str, dict[str, str]] | None) -> dict:
+    """Merge the promoted MeshParams knobs with the user's ``--set`` values.
+
+    ``--set`` wins, so ``--set output.out_vtk=1`` still re-enables what the
+    config default turned off.
+    """
+    merged: dict[str, dict[str, str]] = {
+        "output": {"out_vtk": "1" if params.out_vtk else "0"},
+    }
+    for section, kvs in (overrides or {}).items():
+        merged.setdefault(section, {}).update(kvs)
+    return merged
+
+
+def build_mesh(subj: Subject, params: MeshParams,
+               overrides: dict[str, dict[str, str]] | None = None,
+               output_name: str | None = None,
+               force: bool = False) -> Path:
+    """Run meshtools3d on the ``.inr``, then convert the CARP mesh to VTK.
+
+    Returns the output directory. Idempotent on the mesh outputs.
+    """
+    from pycemrg_meshing import MeshingJob, MeshtoolsRunner
+
+    from cemrg_bivbuilder.pipeline.meshtool import build_meshtool_wrapper
+
+    seg_inr = inr_path(subj)
+    if not seg_inr.exists():
+        raise FileNotFoundError(
+            f"No .inr to mesh: {seg_inr}. Run `bivbuilder-anatomy mesh "
+            f"--stage convert` first."
+        )
+
+    out_dir = subj.paths.heart_mesh_dir
+    out_dir.mkdir(parents=True, exist_ok=True)
+    name = output_name or subj.paths.heart_mesh_base.name
+    parfile = (out_dir / f"{name}.par" if output_name
+               else subj.paths.heart_mesh_parfile)
+    mesh_base = out_dir / name
+    vtk_out = mesh_base.with_suffix(".vtk")
+
+    job = MeshingJob.create(
+        segmentation_path=seg_inr,   # already .inr, so no converter needed
+        output_dir=out_dir,          # absolute -> [output] outdir
+        output_name=name,            # -> [output] name (basename, no extension)
+        parfile_path=parfile,
+    )
+    mesh_params = job.to_parameters(overrides=_mesh_overrides(params, overrides))
+    expected = job.expected_outputs(mesh_params)
+
+    if expected and all(p.exists() for p in expected) and vtk_out.exists() \
+            and not force:
+        logger.info("mesh skip: outputs exist in %s (use --force).", out_dir)
+        return out_dir
+
+    mesh_params.save(parfile)
+    logger.info("Wrote parfile: %s", parfile)
+    for section in ("segmentation", "meshing", "output"):
+        for key, value in mesh_params.create_dict().get(section, {}).items():
+            logger.info("  [%s] %s = %s", section, key, value)
+
+    # meshtools3d — the in-house volumetric mesher. NOT meshtool (below).
+    runner = MeshtoolsRunner(binary_path=subj.meshtools3d_bin, logger=logger)
+    logger.info("meshtools3d: %s", runner.resolve_binary())
+    # run() takes the JOB (it reads job.parfile_path itself, which is why the
+    # params.save above must happen first) and returns a MeshingResult.
+    result = runner.run(job)
+    logger.info("meshtools3d finished; outdir=%s", result.outdir)
+
+    # meshtool — CARP's mesh utility, a different program with a different
+    # install. It produces the VTK, because meshtools3d's own out_vtk writer is
+    # unreliable (hence MeshParams.out_vtk defaulting to off).
+    meshtool = build_meshtool_wrapper(subj, logger)
+    meshtool.convert(
+        input_mesh_path=result.outdir / name,
+        output_mesh_path=result.outdir / name,
+        ifmt="carp_txt",
+        ofmt="vtk",
+    )
+    logger.info("mesh done: %s", out_dir)
+    return out_dir
+
+
+def mesh(subj: Subject, params: MeshParams,
+         overrides: dict[str, dict[str, str]] | None = None,
+         output_name: str | None = None,
+         stage: str = "all",
+         force: bool = False) -> Path:
+    """Run the mesh substages: ``convert`` (.inr), then ``mesh`` (meshtools3d).
+
+    Returns the ``.inr`` for ``stage="convert"``, else the mesh output dir.
+    """
+    out: Path = inr_path(subj)
+    if stage in ("all", "convert"):
+        out = to_inr(subj, force=force)
+    if stage in ("all", "mesh"):
+        out = build_mesh(subj, params, overrides=overrides,
+                         output_name=output_name, force=force)
     return out

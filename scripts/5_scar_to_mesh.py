@@ -40,13 +40,12 @@ import matplotlib.pyplot as plt
 from mpl_toolkits.mplot3d import Axes3D
 from sklearn.neighbors import NearestNeighbors
 
-from pycemrg_model_creation.tools import MeshtoolWrapper
-from pycemrg.system import CommandRunner, CarpRunner
 from pycemrg.core.logs import setup_logging
 setup_logging()
 logger = logging.getLogger("ScarToMesh")
 
 from cemrg_bivbuilder.config import build_arg_parser, subject_from_args
+from cemrg_bivbuilder.pipeline.meshtool import build_meshtool_wrapper
 from cemrg_bivbuilder.constants import MYO_LABEL, SCAR_LABEL, SCAR_TAG
 
 __author__  = 'Shambhavi Malik'
@@ -69,60 +68,6 @@ patient_id       = _subj.patient_id
 scar_seg_path    = str(_subj.paths.output_scar_nifti)
 mesh_path        = str(_subj.paths.output_mesh_dir)
 mesh_dir         = _subj.paths.output_mesh_dir
-
-
-def build_meshtool_wrapper(subj, logger) -> MeshtoolWrapper:
-    """Construct a MeshtoolWrapper from the subject's runner config.
-
-    The user-facing question is "do I have a local meshtool, or not": a local
-    ``meshtool_dir`` is the default source, and ``carp_install_dir`` (CARPentry)
-    overrides it when set. Precedence:
-
-    1. ``carp_install_dir`` set -> source ``config.sh`` via ``CarpRunner`` so
-       the CARPentry environment (PATH, LD_LIBRARY_PATH -> libngbase.so, ...)
-       is provided. Use this for a CARP-*bundled* meshtool, which needs that
-       environment to resolve its shared libraries.
-    2. ``meshtool_dir`` set -> use a plain ``CommandRunner``. ``MeshtoolWrapper``
-       invokes a bare ``meshtool``, so we prepend ``meshtool_dir`` to ``PATH``
-       for this process. This suits a standalone meshtool whose libraries
-       already resolve.
-    3. neither -> fail loudly.
-    """
-    if subj.carp_install_dir is not None:
-        config_sh = Path(subj.carp_install_dir) / "config.sh"
-        if not config_sh.exists():
-            raise FileNotFoundError(
-                f"carp_install_dir is set but {config_sh} was not found. "
-                f"Point carp_install_dir at a CARPentry install (it must "
-                f"contain config.sh), or use meshtool_dir instead."
-            )
-        logger.info(f"Using CARPentry meshtool; sourcing environment from {config_sh}")
-        carp = CarpRunner(
-            runner=CommandRunner(logger=logger),
-            carp_config_path=config_sh,
-            logger=logger,
-        )
-        return MeshtoolWrapper.from_carp_runner(carp)
-
-    if subj.meshtool_dir is not None:
-        meshtool_bin = subj.meshtool_bin  # <meshtool_dir>/meshtool
-        if not meshtool_bin.is_file():
-            raise FileNotFoundError(
-                f"meshtool_dir is set but no meshtool binary at {meshtool_bin}."
-            )
-        # MeshtoolWrapper calls a bare 'meshtool'; put meshtool_dir on PATH so
-        # it resolves to this binary for the rest of the process.
-        logger.info(f"Using local meshtool at {meshtool_bin}")
-        os.environ["PATH"] = (
-            f"{subj.meshtool_dir}{os.pathsep}{os.environ.get('PATH', '')}"
-        )
-        return MeshtoolWrapper(CommandRunner(logger=logger))
-
-    raise ValueError(
-        "No meshtool available: set 'meshtool_dir' (a local meshtool install) "
-        "or 'carp_install_dir' (a CARPentry install, which overrides it) in "
-        "config.yaml."
-    )
 
 
 mesh = build_meshtool_wrapper(_subj, logger)

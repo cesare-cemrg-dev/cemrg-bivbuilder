@@ -27,11 +27,15 @@ print(labels.resolve_label_registry(subj))
 
 ## Promoted prototypes
 
-`refine_biv.py` and `smooth_refined.py` have been promoted into the CLI —
-run **`bivbuilder-anatomy refine`** and **`bivbuilder-anatomy smooth`**
-(handlers in `pipeline/anatomy.py`), not the sandbox scripts. The scripts are
-kept as a frozen reference; the CLI is the supported path and may diverge.
-`mesh_biv.py` is still a prototype (native meshing lands in Phase D).
+`refine_biv.py`, `smooth_refined.py` and `mesh_biv.py` have been promoted into
+the CLI — run **`bivbuilder-anatomy refine` / `smooth` / `mesh`** (handlers in
+`pipeline/anatomy.py`), not the sandbox scripts. The scripts are kept as a
+frozen reference; the CLI is the supported path and may diverge.
+
+Two differences worth knowing if you compare `mesh_biv.py` to the CLI: the
+binaries come from config (`m3d_dir` for meshtools3d, `meshtool_dir` /
+`carp_install_dir` for meshtool) instead of required flags, and `out_vtk=0` is
+the default rather than something you pass every run.
 
 In the anatomy arm, `smooth` is optional but **recommended in practice**
 (near-compulsory for a usable mesh): `segment -> refine -> smooth -> mesh`.

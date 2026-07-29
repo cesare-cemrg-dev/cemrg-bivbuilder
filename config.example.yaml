@@ -15,8 +15,8 @@ patient_id: p5
 # at the parent, i.e. `data_root: ..` (or an absolute path / --data-root).
 data_root: ./data
 
-# meshtool location (script 5 only). Provide ONE of the following; script 5
-# fails loudly if neither is set.
+# meshtool location (script 5 / `anatomy mesh`). Provide ONE of the following;
+# both fail loudly if neither is set.
 #   meshtool_dir     directory holding a standalone `meshtool` binary. Use this
 #                    when you have meshtool locally and its shared libraries
 #                    already resolve. This is the expected default.
@@ -31,6 +31,15 @@ meshtool_dir: /opt/meshtool/bin
 # `.venv/bin/activate` (sourced to put segsmooth on PATH). Fails loudly if
 # `anatomy smooth` runs without it.
 # segtools_dir: /opt/segtools
+
+# meshtools3d location (`anatomy mesh` only). meshtools3d is the in-house
+# volumetric mesher -- NOT meshtool above. Different program, different
+# install, different key. Point at the directory *containing* the binary, not
+# at the binary itself: a CMake build tree puts it at the top level, a bundled
+# release at <install>/bin. Only bundled releases ship a sibling <install>/lib,
+# which pycemrg-meshing adds to LD_LIBRARY_PATH; a build tree linked against
+# system libraries needs nothing extra.
+# m3d_dir: /opt/meshtools3d/bin
 
 # Optional layout overrides (defaults shown). Set these when your on-disk
 # directory names diverge from the defaults -- common case for legacy data.
@@ -54,6 +63,7 @@ meshtool_dir: /opt/meshtool/bin
 # cine_sax_name: CINE_image_SAX.nii.gz
 # cine_lax2_name: CINE_image_CH2.nii.gz
 # cine_lax4_name: CINE_image_CH4.nii.gz
+# heart_mesh_dirname: heart_mesh      # <subject>/anatomy/heart_mesh/ (native biv mesh)
 #
 # Filename templates / names:
 # cine_stack_template: "Patient-{patient_id}-LVSA-stack.nii.gz"
@@ -88,3 +98,13 @@ smooth:
   smooth_resolution: 0.25  # segsmooth -r (isotropic mm)
   fuzz: 3.0                # segsmooth --fuzz-factor
   padding: 0               # segsmooth --padding (0 = none, recommended)
+
+# Mesh stage (`anatomy mesh`): meshtools3d tet mesh from the smooth (or
+# refined) seg. Only the one .par knob that changes behaviour is promoted here;
+# everything else in the schema is reachable via `--set section.key=value`,
+# e.g. --set meshing.cell_size=0.6.
+mesh:
+  # Leave off. meshtools3d's own VTK writer is unreliable, and pycemrg-meshing
+  # requires the .vtk it promised -- so out_vtk: true makes the run fail its
+  # post-run output check. The VTK is produced by `meshtool convert` instead.
+  out_vtk: false

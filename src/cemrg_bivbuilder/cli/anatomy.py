@@ -3,15 +3,20 @@
   segment  CardioForm Docker -> whole-heart seg (incl. flip_sax).
   refine   biventricular_basic -> mesh-ready biv label map.
   smooth   resample + segsmooth the refined seg (optional, recommended).
-  mesh     Phase D  — native biv tet mesh.
+  mesh     .inr -> meshtools3d native biv tet mesh -> VTK via meshtool.
 """
 from __future__ import annotations
 
 import click
 from pycemrg.core.logs import setup_logging
 
-from cemrg_bivbuilder.cli.options import anchor_options, resolve_subject, not_wired
-from cemrg_bivbuilder.config import anatomy_params_from_cli, smooth_params_from_cli
+from cemrg_bivbuilder.cli.options import anchor_options, resolve_subject
+from cemrg_bivbuilder.config import (
+    anatomy_params_from_cli,
+    load_mesh_params,
+    parse_par_overrides,
+    smooth_params_from_cli,
+)
 from cemrg_bivbuilder.pipeline import anatomy as anatomy_pipeline
 
 
@@ -75,9 +80,31 @@ def smooth(root, config_path, patient_id, data_root, print_config,
 
 @anatomy.command("mesh")
 @anchor_options
-def mesh(root, config_path, patient_id, data_root, print_config) -> None:
-    """Build a native biventricular tet mesh from the refined seg."""
-    not_wired("anatomy:mesh", "Phase D", config_path, root)
+@click.option("--stage", type=click.Choice(["all", "convert", "mesh"]),
+              default="all", show_default=True,
+              help="Run a subset: convert (.inr) or mesh (meshtools3d).")
+@click.option("--name", "output_name", default=None,
+              help="Mesh basename (default: <id>_heart_mesh).")
+@click.option("--set", "overrides", multiple=True, metavar="SECTION.KEY=VAL",
+              help="Override a meshtools3d .par value, e.g. "
+                   "--set meshing.cell_size=0.6. Repeatable; unknown "
+                   "section/key raises.")
+@click.option("--force", is_flag=True,
+              help="Re-run even if the mesh outputs exist.")
+def mesh(root, config_path, patient_id, data_root, print_config,
+         stage, output_name, overrides, force) -> None:
+    """Build a native biventricular tet mesh (meshtools3d) from the seg.
+
+    Meshes the smooth segmentation when present, else the refined one.
+    """
+    subj = resolve_subject(config_path, root, patient_id, data_root, print_config)
+    params = load_mesh_params(subj.config_file)
+    try:
+        par_overrides = parse_par_overrides(overrides)
+    except ValueError as exc:
+        raise click.BadParameter(str(exc), param_hint="--set") from exc
+    anatomy_pipeline.mesh(subj, params, overrides=par_overrides,
+                          output_name=output_name, stage=stage, force=force)
 
 
 if __name__ == "__main__":

@@ -62,6 +62,12 @@ class SubjectPaths:
     seg_whole_heart_label4_handled: Path  # <anatomy_dir>/<id>_whole_heart_label4_handled.nii.gz
     seg_anatomy_refined: Path          # <anatomy_dir>/<id>_anatomy_refined.nii.gz  (refine output; coarse mesh source)
     seg_anatomy_smooth: Path           # <anatomy_dir>/<id>_anatomy_smooth.nrrd  (segsmooth output — NRRD only; preferred mesh source)
+    # meshtools3d input. One .inr per possible mesh source, so the filename
+    # keeps saying which segmentation it came from. Which of the two is used is
+    # an I/O question (does the smooth output exist?) and so is decided in
+    # ``pipeline.anatomy``, not here -- SubjectPaths never touches the disk.
+    seg_anatomy_refined_inr: Path      # <anatomy_dir>/<id>_anatomy_refined.inr
+    seg_anatomy_smooth_inr: Path       # <anatomy_dir>/<id>_anatomy_smooth.inr
     # CardioForm source-label registry (LabelMapper's source side). Two scopes:
     # the project default, and a per-subject override for when CardioForm emits
     # different integers for this subject (missing labels, or swapped ones).
@@ -85,6 +91,12 @@ class SubjectPaths:
     cine_stack: Path                   # <output_dir>/Patient-<id>-LVSA-stack.nii.gz
     output_scar_nifti: Path            # <output_dir>/scar_registered_apex_aware.nii.gz
     registration_viz_png: Path         # <output_dir>/registration_apex_aware.png
+
+    # 06 native biventricular mesh (anatomy mesh) -- under anatomy_dir, NOT
+    # <mesh_subdir> (that one holds the external/scar-arm CARP meshes).
+    heart_mesh_dir: Path               # <anatomy_dir>/<heart_mesh_dirname>/
+    heart_mesh_base: Path              # <heart_mesh_dir>/<id>_heart_mesh  (basename, no ext)
+    heart_mesh_parfile: Path           # <heart_mesh_dir>/<id>_heart_mesh.par
 
     # 05 mesh artefacts (script 5) -- collocated under subject_dir
     output_mesh_dir: Path              # <subject_dir>/<mesh_subdir>/
@@ -128,13 +140,23 @@ class Subject:
     # Runner / system config (transitional). Both optional; only script 5
     # needs a meshtool, and it fails loudly there if neither is set.
     # `meshtool_dir` (a local meshtool install) is the default source;
-    # `carp_install_dir` (a CARPentry install) overrides it when set.
+    # `carp_install_dir` (a CARPentry install) overrides it when set.s
     meshtool_dir: Path | None = None
     carp_install_dir: Path | None = None
     # segtools install dir (holds `.venv/bin/activate`); only `anatomy smooth`
     # needs it, and it fails loudly there if unset. Same transitional seam as
     # the meshtool fields above.
     segtools_dir: Path | None = None
+    # meshtools3d install dir -- the directory *containing* the binary, never
+    # the binary itself (a CMake build tree puts it at the top level, a bundled
+    # release at `<install>/bin`; `config.py` rejects a file here with a
+    # pointer to its parent). Bundled releases also ship `<install>/lib`, which
+    # pycemrg-meshing picks up as `binary.parent.parent/"lib"`.
+    # NB meshtools3d (in-house mesher) is NOT meshtool (CARP's mesh utility):
+    # two different programs, two different handlers, two different config
+    # keys. Only `anatomy mesh` needs this one.
+    m3d_dir: Path | None = None
+    m3d_dir: Path | None = None
 
     # Layout overrides -- subject data side
     cvi42wsx_dirname: str = "cvi42wsx"
@@ -159,6 +181,10 @@ class Subject:
     # Same filename in both scopes; the resolver prefers the per-subject copy.
     anatomy_labels_name: str = "anatomy_labels.yaml"
 
+    # Layout overrides -- native mesh side (anatomy mesh, under anatomy_dir)
+    heart_mesh_dirname: str = "heart_mesh"
+    heart_mesh_template: str = "{patient_id}_heart_mesh"
+
     # Filename templates
     cine_stack_template: str = "Patient-{patient_id}-LVSA-stack.nii.gz"
     volume_nifti_name: str = "volume.nii.gz"
@@ -182,6 +208,8 @@ class Subject:
         cine_stack_name = self.cine_stack_template.format(patient_id=self.patient_id)
         anatomy_dir = subject_dir / self.anatomy_dirname
         config_dir = self.data_root / self.config_dirname
+        heart_mesh_dir = anatomy_dir / self.heart_mesh_dirname
+        heart_mesh_name = self.heart_mesh_template.format(patient_id=self.patient_id)
 
         return SubjectPaths(
             patient_id=self.patient_id,
@@ -223,6 +251,15 @@ class Subject:
             seg_anatomy_smooth=(
                 anatomy_dir / f"{self.patient_id}_anatomy_smooth.nrrd"
             ),
+            seg_anatomy_refined_inr=(
+                anatomy_dir / f"{self.patient_id}_anatomy_refined.inr"
+            ),
+            seg_anatomy_smooth_inr=(
+                anatomy_dir / f"{self.patient_id}_anatomy_smooth.inr"
+            ),
+            heart_mesh_dir=heart_mesh_dir,
+            heart_mesh_base=heart_mesh_dir / heart_mesh_name,
+            heart_mesh_parfile=heart_mesh_dir / f"{heart_mesh_name}.par",
             anatomy_labels_project=(
                 config_dir / self.anatomy_config_dirname / self.anatomy_labels_name
             ),
@@ -243,6 +280,20 @@ class Subject:
             "Subject has neither carp_install_dir nor meshtool_dir; "
             "cannot locate a meshtool binary."
         )
+
+    # Deliberately NOT folded into `meshtool_bin`: meshtools3d is the in-house
+    # volumetric mesher, meshtool is CARP's mesh utility. Different binaries,
+    # different installs, different resolution -- keeping two accessors makes a
+    # mix-up a NameError rather than a confusing runtime failure.
+    @property
+    def meshtools3d_bin(self) -> Path:
+        if self.m3d_dir is None:
+            raise ValueError(
+                "Subject has no m3d_dir; cannot locate a meshtools3d binary. "
+                "Set 'm3d_dir' in config.yaml to the directory holding the "
+                "meshtools3d binary (the directory, not the binary)."
+            )
+        return self.m3d_dir / "meshtools3d"
 
 
 # --------------------------------------------------------------------- #
@@ -289,6 +340,24 @@ class SmoothParams:
     smooth_resolution: float = 0.25    # segsmooth -r (isotropic)
     fuzz: float = 3.0                  # segsmooth --fuzz-factor
     padding: int = 0                   # segsmooth --padding (0 = none, recommended)
+
+
+# --------------------------------------------------------------------- #
+# Mesh params (anatomy mesh)                                             #
+# --------------------------------------------------------------------- #
+@dataclass(frozen=True)
+class MeshParams:
+    """Run-knobs for ``anatomy mesh`` (meshtools3d ``.par`` values we promote).
+
+    Only ``out_vtk`` is promoted, because it is the one that *breaks runs*:
+    pycemrg-meshing defaults ``[output] out_vtk = 1``, and ``expected_outputs``
+    then requires a ``.vtk`` that this meshtools3d build does not reliably
+    write -- so the run fails its post-run output check. Defaulting it off and
+    producing the VTK via ``meshtool convert`` is the working path. Everything
+    else in the ``.par`` schema is reachable through ``--set section.key=val``.
+    """
+
+    out_vtk: bool = False              # [output] out_vtk; see above before enabling
 
 
 # --------------------------------------------------------------------- #

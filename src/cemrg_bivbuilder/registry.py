@@ -84,6 +84,16 @@ _ANATOMY_SMOOTH: list[ConfigKey] = [
     ConfigKey("smooth.fuzz", 3.0, "segsmooth --fuzz-factor"),
     ConfigKey("smooth.padding", 0, "segsmooth --padding (0 = none)"),
 ]
+# mesh: meshtools3d tet mesh + a meshtool convert to VTK. TWO different
+# programs: m3d_dir locates meshtools3d, meshtool_dir/carp_install_dir locate
+# meshtool (declared under the scar arm, read by both).
+_ANATOMY_MESH: list[ConfigKey] = [
+    ConfigKey("m3d_dir", None, "dir holding the meshtools3d binary (not the binary)"),
+    ConfigKey("meshtool_dir", None, "dir holding the meshtool binary"),
+    ConfigKey("carp_install_dir", None, "CARPentry install; overrides meshtool_dir"),
+    ConfigKey("heart_mesh_dirname", "heart_mesh", "mesh subdir under <subject>/anatomy/"),
+    ConfigKey("mesh.out_vtk", False, "meshtools3d [output] out_vtk (meshtool makes the VTK)"),
+]
 
 # --- scar arm -----------------------------------------------------------
 _SCAR_DETECT: list[ConfigKey] = [
@@ -114,7 +124,7 @@ MODE_KEYS: dict[tuple[str, str], list[ConfigKey]] = {
     ("anatomy", "segment"): _ANATOMY_SEGMENT,
     ("anatomy", "refine"): _ANATOMY_REFINE,
     ("anatomy", "smooth"): _ANATOMY_SMOOTH,
-    ("anatomy", "mesh"): [],                 # Phase D
+    ("anatomy", "mesh"): _ANATOMY_MESH,
     ("scar", "extract"): [],
     ("scar", "detect"): _SCAR_DETECT,
     ("scar", "to-nifti"): _SCAR_TO_NIFTI,

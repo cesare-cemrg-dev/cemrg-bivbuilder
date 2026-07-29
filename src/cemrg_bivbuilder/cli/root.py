@@ -302,6 +302,8 @@ def status(root, config_path, patient_id, data_root) -> None:
         ("cine CH4", p.cine_lax4),
         ("whole-heart seg", p.seg_whole_heart),
         ("refined seg", p.seg_anatomy_refined),
+        ("smooth seg", p.seg_anatomy_smooth),
+        ("biv mesh (.pts)", p.heart_mesh_base.with_suffix(".pts")),
         ("cvi42wsx dir", p.contours_dir),
         ("dicom dir", p.dicom_dir),
         ("torso tet (.pts)", p.torso_mesh_base.with_suffix(".pts")),
