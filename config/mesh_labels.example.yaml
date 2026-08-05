@@ -1,0 +1,38 @@
+# Source label registry for `sandbox/refine_myo.py` — "what do the element
+# tags in the heart mesh mean *right now*".
+#
+# Copy to <config_dir>/anatomy/mesh_labels.yaml as the PROJECT default. When a
+# subject's mesh disagrees, drop a per-subject override at
+# <subject_dir>/mesh_labels.yaml (`refine_myo.py --init-subject-labels` writes
+# the compacted variant below as a starting point).
+#
+# This file carries the NATIVE scheme — the label values that
+# config/anatomy/labels.yaml feeds into the refine stage, surviving into the
+# mesh untouched.
+#
+#   Verified on AJR5d032a4: .elem tags are exactly 1:2:3:103:201:202:203:204.
+#
+# Some subjects instead come out COMPACTED to 1..8, because segsmooth renumbers
+# the sorted label set positionally. Those need the subject override. Two
+# things to know:
+#
+#   - Ao_wall (106) never reaches the mesh in either scheme, so it is absent
+#     here. Nine labels go into `refine`; eight tags come out.
+#   - Only names present in BOTH this file and model_labels.yaml are remapped.
+#     The bloodpools and valves below are here to document the scheme, not
+#     because anything renumbers them.
+
+labels:
+  LV_BP: 1
+  LV_myo: 2
+  RV_BP: 3
+  RV_myo: 103
+  MV: 201
+  TV: 202
+  AV: 203
+  PV: 204
+
+# `MYOCARDIUM` is what gets extracted. Narrow it to [LV_myo] for an LV-only
+# submesh; the rest of the pipeline needs no other change.
+groups:
+  MYOCARDIUM: [LV_myo, RV_myo]
