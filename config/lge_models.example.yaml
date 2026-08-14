@@ -1,0 +1,14 @@
+# pycemrg Model Manifest
+# Defines ML models, their versions, and download locations.
+
+scar_segmenter:
+  default: v0.1.0
+  versions:
+    local_dev:
+      url: "file://models/segment_lge/nnUNetTrainerUxLSTMEnc__nnUNetPlans__3d_fullres/fold_all/checkpoint_final.pth" # <--- UPDATE REQUIRED 
+      sha256: null 
+    v0.1.0:
+      url: "https://github.com/OpenHeartDevelopers/ventriscar-nnunet-ext/releases/download/v0.1.0-models/segment_lge.zip" 
+      sha256: "850d2c172c30f7b87a23248c596ce2de4b40a11a6de75344a055c7c9b2edbfa7" 
+      description: "Initial nnU-Net model for ventricular scar segmentation."
+      unzipped_target_path: "nnUNetTrainerUxLSTMEnc__nnUNetPlans__3d_fullres"

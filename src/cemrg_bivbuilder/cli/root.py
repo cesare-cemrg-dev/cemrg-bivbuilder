@@ -87,6 +87,31 @@ def _seed_anatomy_labels(anatomy_config_dir: Path) -> None:
     click.echo(f"  Wrote {target}   (CardioForm 0.3.0 labels; edit if yours differ)")
 
 
+_LGE_MODELS_FILE = "lge_models.yaml"
+_LGE_MODELS_TEMPLATE = "lge_models.example.yaml"
+
+
+def _seed_lge_models(lge_config_dir: Path) -> None:
+    """Seed the VentriScar asset manifest from the shipped template.
+
+    The manifest holds the weights URL and its SHA256, so it is data the asset
+    manager needs before the first `scar segment` run. Never clobbers: a local
+    checkout may have switched the `local_dev` entry to real local weights.
+    """
+    target = lge_config_dir / _LGE_MODELS_FILE
+    if target.exists():
+        click.echo(f"  lge_models.yaml exists, keeping it: {target}")
+        return
+    template = repo_template(_LGE_MODELS_TEMPLATE)
+    if template is None:
+        click.echo(f"  lge_models.yaml NOT seeded (no template found); "
+                   f"copy config/{_LGE_MODELS_TEMPLATE} to {target}")
+        return
+    lge_config_dir.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(template, target)
+    click.echo(f"  Wrote {target}   (VentriScar weights manifest)")
+
+
 @config.command("init")
 @click.option("-r", "--root", type=click.Path(path_type=Path), default=None,
               help="Data folder holding config.yaml + the subject folders "
@@ -126,13 +151,14 @@ def config_init(root, output, patient_id, data_root, force) -> None:
         click.echo("Shared by every subject under data_root; pick one per run "
                    "with -p. Complete keys with `bivbuilder config set KEY VALUE`.")
 
-    # Project-level anatomy config. config_dir does not depend on the subject,
-    # so a placeholder id is fine when -p is absent — we only read
-    # paths.anatomy_config_dir, and deriving it via Subject keeps the layout
-    # logic in one place.
+    # Project-level anatomy + LGE config. config_dir does not depend on the
+    # subject, so a placeholder id is fine when -p is absent — we only read
+    # paths.anatomy_config_dir / paths.lge_config_dir, and deriving them via
+    # Subject keeps the layout logic in one place.
     probe = load_subject(patient_id=patient_id or "_", config_path=target,
                          require_exists=False)
     _seed_anatomy_labels(probe.paths.anatomy_config_dir)
+    _seed_lge_models(probe.paths.lge_config_dir)
 
     if patient_id is None:
         return

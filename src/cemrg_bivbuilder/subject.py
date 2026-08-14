@@ -74,6 +74,18 @@ class SubjectPaths:
     anatomy_labels_project: Path       # <anatomy_config_dir>/anatomy_labels.yaml
     anatomy_labels_subject: Path       # <subject_dir>/anatomy_labels.yaml  (override)
 
+    # 07 LGE scar segmentation (scar segment / VentriScar)
+    # Deliberately NOT under <output_dirname> ("output_nearest"): that folder is
+    # named for the PNG nearest-neighbour round-trip and holds the files with the
+    # known (1,1,1) spacing bug. The LGE volume is the *fixed reference* for a
+    # later co-registration, so it must keep its native grid, and a file sitting
+    # here must be readable as "native spacing, trustworthy geometry".
+    lge_dir: Path                      # <subject_dir>/<lge_dirname>/  (user-dropped)
+    lge_volume: Path                   # <lge_dir>/<id>_lge.nii.gz      (co-reg reference)
+    lge_scar_seg: Path                 # <lge_dir>/<id>_lge_seg.nii.gz  (VentriScar output)
+    lge_config_dir: Path               # <config_dir>/<lge_config_dirname>/
+    lge_models_manifest: Path          # <lge_config_dir>/lge_models.yaml  (AssetManager)
+
     # 01 Output (script 1)
     pickle_dir: Path                   # <subject_dir>/SAX_data_AA/<wsx-name>/<UID>.pickle
 
@@ -181,6 +193,15 @@ class Subject:
     # Same filename in both scopes; the resolver prefers the per-subject copy.
     anatomy_labels_name: str = "anatomy_labels.yaml"
 
+    # Layout overrides -- LGE side (scar segment). The volume/seg templates keep
+    # the patient id in the filename so a file is self-identifying once it
+    # leaves the subject folder (these travel to collaborators).
+    lge_dirname: str = "lge"                   # <subject_dir>/<lge_dirname>/
+    lge_config_dirname: str = "lge"            # <config_dir>/<lge_config_dirname>/
+    lge_volume_template: str = "{patient_id}_lge.nii.gz"
+    lge_seg_template: str = "{patient_id}_lge_seg.nii.gz"
+    lge_models_name: str = "lge_models.yaml"
+
     # Layout overrides -- native mesh side (anatomy mesh, under anatomy_dir)
     heart_mesh_dirname: str = "heart_mesh"
     heart_mesh_template: str = "{patient_id}_heart_mesh"
@@ -208,6 +229,8 @@ class Subject:
         cine_stack_name = self.cine_stack_template.format(patient_id=self.patient_id)
         anatomy_dir = subject_dir / self.anatomy_dirname
         config_dir = self.data_root / self.config_dirname
+        lge_dir = subject_dir / self.lge_dirname
+        lge_config_dir = config_dir / self.lge_config_dirname
         heart_mesh_dir = anatomy_dir / self.heart_mesh_dirname
         heart_mesh_name = self.heart_mesh_template.format(patient_id=self.patient_id)
 
@@ -234,6 +257,15 @@ class Subject:
             lv_myo_mesh_base=mesh_dir / self.lv_myo_name,
             lv_myo_scar_elem=mesh_dir / f"{self.lv_myo_name}_scar.elem",
             torso_scar_elem=mesh_dir / f"{self.torso_mesh_name}_scar.elem",
+            lge_dir=lge_dir,
+            lge_volume=lge_dir / self.lge_volume_template.format(
+                patient_id=self.patient_id
+            ),
+            lge_scar_seg=lge_dir / self.lge_seg_template.format(
+                patient_id=self.patient_id
+            ),
+            lge_config_dir=lge_config_dir,
+            lge_models_manifest=lge_config_dir / self.lge_models_name,
             anatomy_dir=anatomy_dir,
             anatomy_config_dir=config_dir / self.anatomy_config_dirname,
             cine_sax=anatomy_dir / self.cine_sax_name,
@@ -325,6 +357,32 @@ class AnatomyParams:
 
 
 # --------------------------------------------------------------------- #
+# LGE params (scar segment / VentriScar)                                 #
+# --------------------------------------------------------------------- #
+@dataclass(frozen=True)
+class LgeParams:
+    """Run-knobs for ``scar segment`` (VentriScar nnU-Net in Docker).
+
+    ``docker_image`` is deliberately unpinned. VentriScar is a golden image:
+    the weights are versioned through the asset manifest instead, so a genuine
+    model change arrives as a new ``model_version`` (or a different image), not
+    as a new tag on this one.
+
+    ``cache_dir`` is where the asset manager unpacks the nnU-Net weights (~1 GB).
+    It is a *knob*, not a path on ``SubjectPaths``: it is machine-scoped and
+    shared by every subject, so it belongs with the run config rather than the
+    per-subject contract. ``None`` means ``~/.cache/ventri_scar``, resolved in
+    the pipeline (a default that reads ``Path.home()`` must not be baked into a
+    frozen dataclass field).
+    """
+
+    docker_image: str = "cemrg/ventriscar:latest"
+    model_key: str = "scar_segmenter"   # top-level key in lge_models.yaml
+    model_version: str = "default"      # 'default' follows the manifest's own default
+    cache_dir: Path | None = None       # None -> ~/.cache/ventri_scar
+
+
+# --------------------------------------------------------------------- #
 # Smooth params (anatomy smooth)                                         #
 # --------------------------------------------------------------------- #
 @dataclass(frozen=True)
@@ -367,6 +425,7 @@ _DATA_DIRS_TO_CREATE = (
     "contours_dir", "dicom_dir", "pickle_dir",
     "output_dir", "output_images_dir", "output_masks_dir", "output_viz_dir",
     "anatomy_dir",
+    "lge_dir",          # drop zone for the LGE volume, like anatomy_dir for CINE
 )
 
 

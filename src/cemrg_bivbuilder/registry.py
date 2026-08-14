@@ -96,6 +96,18 @@ _ANATOMY_MESH: list[ConfigKey] = [
 ]
 
 # --- scar arm -----------------------------------------------------------
+# segment: VentriScar (nnU-Net) in Docker. Separate entry point from `detect`,
+# which manufactures a mask from CVI42 contours -- none of the detection.*
+# threshold knobs apply here. The image tag is deliberately unpinned: it is a
+# golden image, and the model is versioned through lge_models.yaml instead.
+_SCAR_SEGMENT: list[ConfigKey] = [
+    ConfigKey("lge_dirname", "lge", "LGE subdir under <subject>/ (drop zone)"),
+    ConfigKey("lge_config_dirname", "lge", "LGE config subdir under config/"),
+    ConfigKey("lge.docker_image", "cemrg/ventriscar:latest", "VentriScar image"),
+    ConfigKey("lge.model_key", "scar_segmenter", "top-level key in lge_models.yaml"),
+    ConfigKey("lge.model_version", "default", "weights version; 'default' follows the manifest"),
+    ConfigKey("lge.cache_dir", None, "weights cache (default ~/.cache/ventri_scar)"),
+]
 _SCAR_DETECT: list[ConfigKey] = [
     ConfigKey("detection.method", "nsd", "nsd | fwhm"),
     ConfigKey("detection.n_sd", 3.0, "SDs above reference-myo mean"),
@@ -125,6 +137,7 @@ MODE_KEYS: dict[tuple[str, str], list[ConfigKey]] = {
     ("anatomy", "refine"): _ANATOMY_REFINE,
     ("anatomy", "smooth"): _ANATOMY_SMOOTH,
     ("anatomy", "mesh"): _ANATOMY_MESH,
+    ("scar", "segment"): _SCAR_SEGMENT,
     ("scar", "extract"): [],
     ("scar", "detect"): _SCAR_DETECT,
     ("scar", "to-nifti"): _SCAR_TO_NIFTI,

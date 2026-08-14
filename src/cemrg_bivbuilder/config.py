@@ -14,6 +14,7 @@ from cemrg_bivbuilder import registry
 from cemrg_bivbuilder.subject import (
     AnatomyParams,
     DetectionParams,
+    LgeParams,
     MeshParams,
     SmoothParams,
     Subject,
@@ -78,6 +79,12 @@ _SUBJECT_LAYOUT_KEYS = (
     "cine_lax2_name",
     "cine_lax4_name",
     "anatomy_labels_name",
+    # LGE-side layout (scar segment)
+    "lge_dirname",
+    "lge_config_dirname",
+    "lge_volume_template",
+    "lge_seg_template",
+    "lge_models_name",
     # filename templates
     "cine_stack_template",
     "volume_nifti_name",
@@ -278,6 +285,18 @@ def load_smooth_params(config_path: Path | None = None) -> SmoothParams:
     )
 
 
+def load_lge_params(config_path: Path | None = None) -> LgeParams:
+    """Read the optional ``lge:`` block. Defaults match LgeParams."""
+    lge = _read(config_path).get("lge", {}) or {}
+    cache_dir = lge.get("cache_dir")
+    return LgeParams(
+        docker_image=lge.get("docker_image", "cemrg/ventriscar:latest"),
+        model_key=lge.get("model_key", "scar_segmenter"),
+        model_version=lge.get("model_version", "default"),
+        cache_dir=Path(cache_dir).expanduser() if cache_dir else None,
+    )
+
+
 def load_mesh_params(config_path: Path | None = None) -> MeshParams:
     """Read the optional ``mesh:`` block. Defaults match MeshParams."""
     me = _read(config_path).get("mesh", {}) or {}
@@ -470,6 +489,19 @@ def anatomy_params_from_cli(config_path: Path | str,
         device=dev,
         use_gpu=gpu,
         merge_label4=base.merge_label4,
+    )
+
+
+def lge_params_from_cli(config_path: Path | str,
+                        model_version: str | None = None,
+                        cache_dir: Path | str | None = None) -> LgeParams:
+    """Build LgeParams from the config block + click --model-version/--cache-dir."""
+    base = load_lge_params(config_path=config_path)
+    return LgeParams(
+        docker_image=base.docker_image,
+        model_key=base.model_key,
+        model_version=model_version or base.model_version,
+        cache_dir=Path(cache_dir).expanduser() if cache_dir else base.cache_dir,
     )
 
 
