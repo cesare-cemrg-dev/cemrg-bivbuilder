@@ -321,22 +321,35 @@ def status(root, config_path, patient_id, data_root) -> None:
         click.echo(f"subject.yaml: {overlay}")
     else:
         click.echo(f"subject.yaml: (none — shared config defaults apply)")
-    click.echo("inputs:")
-    checks = [
-        ("cine SAX", p.cine_sax),
-        ("cine CH2", p.cine_lax2),
-        ("cine CH4", p.cine_lax4),
-        ("whole-heart seg", p.seg_whole_heart),
-        ("refined seg", p.seg_anatomy_refined),
-        ("smooth seg", p.seg_anatomy_smooth),
-        ("biv mesh (.pts)", p.heart_mesh_base.with_suffix(".pts")),
-        ("cvi42wsx dir", p.contours_dir),
-        ("dicom dir", p.dicom_dir),
-        ("torso tet (.pts)", p.torso_mesh_base.with_suffix(".pts")),
+    click.echo("artefacts:")
+    # Grouped by arm, each group in pipeline order: user-dropped inputs first,
+    # then the artefacts a mode writes. A "--" on an output row is normal --
+    # several scar modes are still stubs, so nothing has written them yet.
+    groups = [
+        ("anatomy", [
+            ("cine SAX", p.cine_sax),
+            ("cine CH2", p.cine_lax2),
+            ("cine CH4", p.cine_lax4),
+            ("whole-heart seg", p.seg_whole_heart),
+            ("refined seg", p.seg_anatomy_refined),
+            ("smooth seg", p.seg_anatomy_smooth),
+            ("biv mesh (.pts)", p.heart_mesh_base.with_suffix(".pts")),
+        ]),
+        ("scar", [
+            ("cvi42wsx dir", p.contours_dir),
+            ("dicom dir", p.dicom_dir),
+            ("LGE volume", p.lge_volume),
+            ("torso tet (.pts)", p.torso_mesh_base.with_suffix(".pts")),
+            ("scar seg", p.lge_scar_seg),
+            ("registered scar", p.output_scar_nifti),
+            ("LV_myo scar elem", p.lv_myo_scar_elem),
+        ]),
     ]
-    for label, path in checks:
-        mark = "OK" if path.exists() else "--"
-        click.echo(f"  [{mark}] {label:<18} {path}")
+    for arm, checks in groups:
+        click.echo(f"  {arm}:")
+        for label, path in checks:
+            mark = "OK" if path.exists() else "--"
+            click.echo(f"    [{mark}] {label:<18} {path}")
 
 
 # --------------------------------------------------------------------- #
