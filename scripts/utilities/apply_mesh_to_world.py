@@ -11,22 +11,11 @@
 
 Writes ``<name>_world.pts`` beside each input and never touches the original.
 
-WHY THIS EXISTS
-    A mesh out of meshtools3d has no world frame. segsmooth mirrors two axes and
-    stretches the anatomy, and the ``.inr`` format drops the origin, so the raw
-    nodes sit ~100 mm from the image in a distorted frame. ``bivbuilder-anatomy
-    frame`` composes the inverse into ``<id>_heart_mesh_to_world.txt``.
-
-    Inside a project tree you do not need this script -- use
-    ``bivbuilder-anatomy frame -p <id> --emit-world-pts``. This is for meshes
-    handed *out* of the tree, where there is no config and no ``Subject`` to
-    resolve, only the mesh and its transform sitting in a folder together.
+    Inside a project tree you do not need this script, instead use
+    ``bivbuilder-anatomy frame -p <id> --emit-world-pts``. 
 
 DELIBERATELY DEPENDENCY-LIGHT
-    numpy and the standard library only. No ``cemrg_bivbuilder`` import, no
-    ``pycemrg`` logging setup, no ``Subject``. That is the point: this file can
-    be copied next to an export and still run. It is the one place in the repo
-    where not following the ``setup_logging()`` convention is the correct call.
+    numpy and the standard library only. 
 
 UNITS
     Input nodes are whatever the transform's header says -- micrometres at the
@@ -69,23 +58,11 @@ def read_pts(path: Path) -> np.ndarray:
         ValueError: If the header is not an integer, or the body is not Nx3.
     """
     with path.open() as handle:
-        header = handle.readline().strip()
-        try:
-            declared = int(header)
-        except ValueError:
-            raise ValueError(
-                f"{path.name}: first line is {header!r}, expected a node count. "
-                "Is this a CARP .pts?"
-            ) from None
-        points = np.loadtxt(handle, ndmin=2)
+        points = np.loadtxt(handle, dtype=float, skiprows=1)
 
     if points.size and points.shape[1] != 3:
         raise ValueError(f"{path.name}: expected 3 columns, got {points.shape[1]}.")
-    if len(points) != declared:
-        # Not fatal -- the coordinates are still usable -- but it means the file
-        # was truncated or hand-edited, and the caller should know.
-        logger.warning("%s: header says %d nodes, found %d.",
-                       path.name, declared, len(points))
+    
     return points
 
 
