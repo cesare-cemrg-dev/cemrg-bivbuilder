@@ -4,6 +4,7 @@
   refine   biventricular_basic -> mesh-ready biv label map.
   smooth   resample + segsmooth the refined seg (optional, recommended).
   mesh     .inr -> meshtools3d native biv tet mesh -> VTK via meshtool.
+  frame    recover + verify the mesh -> world transform (segsmooth drops it).
   model    biv tet mesh -> myocardium-only model (extract, simplify, relabel).
 """
 from __future__ import annotations
@@ -24,7 +25,7 @@ from cemrg_bivbuilder.pipeline import anatomy as anatomy_pipeline
 
 @click.group()
 def anatomy() -> None:
-    """Image-derived anatomy: segment, refine, smooth, mesh, model."""
+    """Image-derived anatomy: segment, refine, smooth, mesh, frame, model."""
     setup_logging()
 
 
@@ -107,6 +108,34 @@ def mesh(root, config_path, patient_id, data_root, print_config,
         raise click.BadParameter(str(exc), param_hint="--set") from exc
     anatomy_pipeline.mesh(subj, params, overrides=par_overrides,
                           output_name=output_name, stage=stage, force=force)
+
+
+@anatomy.command("frame")
+@anchor_options
+@click.option("--emit-world-pts", is_flag=True,
+              help="Also write <mesh>_world.pts with the transform applied.")
+@click.option("--no-check", "check", flag_value=False, default=True,
+              help="Write the transform without verifying it against the "
+                   "refined segmentation.")
+@click.option("--force", is_flag=True,
+              help="Re-capture the frame from the NRRD headers, ignoring any "
+                   "existing sidecar.")
+def frame(root, config_path, patient_id, data_root, print_config,
+          emit_world_pts, check, force) -> None:
+    """Write the mesh -> world transform, and verify it.
+
+    segsmooth mirrors and stretches the segmentation and drops its rotation;
+    the INR format then drops the origin. Neither is fixed in place. This
+    composes the inverse from the geometry captured either side of segsmooth,
+    and checks it by counting how many mesh nodes land inside the refined
+    segmentation.
+
+    Backfills subjects meshed before the capture existed -- the NRRD headers
+    still hold what is needed, so no re-run of smooth or mesh is required.
+    """
+    subj = resolve_subject(config_path, root, patient_id, data_root, print_config)
+    anatomy_pipeline.frame(subj, force=force, check=check,
+                           emit_world_pts=emit_world_pts)
 
 
 @anatomy.command("model")

@@ -62,6 +62,13 @@ class SubjectPaths:
     seg_whole_heart_label4_handled: Path  # <anatomy_dir>/<id>_whole_heart_label4_handled.nii.gz
     seg_anatomy_refined: Path          # <anatomy_dir>/<id>_anatomy_refined.nii.gz  (refine output; coarse mesh source)
     seg_anatomy_smooth: Path           # <anatomy_dir>/<id>_anatomy_smooth.nrrd  (segsmooth output — NRRD only; preferred mesh source)
+    # segsmooth's input, and the only surviving record of the rotation it drops.
+    # Declared (not just written in passing) because the frame recovery reads it
+    # back: nothing else on disk still knows how the mesh relates to the image.
+    seg_anatomy_resampled: Path        # <anatomy_dir>/<id>_anatomy_resampled.nrrd  (segsmooth input)
+    # The geometry captured either side of segsmooth, so recovery never depends
+    # on an intermediate file surviving.
+    anatomy_frame_sidecar: Path        # <anatomy_dir>/<id>_anatomy_frame.json
     # meshtools3d input. One .inr per possible mesh source, so the filename
     # keeps saying which segmentation it came from. Which of the two is used is
     # an I/O question (does the smooth output exist?) and so is decided in
@@ -109,6 +116,10 @@ class SubjectPaths:
     heart_mesh_dir: Path               # <anatomy_dir>/<heart_mesh_dirname>/
     heart_mesh_base: Path              # <heart_mesh_dir>/<id>_heart_mesh  (basename, no ext)
     heart_mesh_parfile: Path           # <heart_mesh_dir>/<id>_heart_mesh.par
+    # 4x4 taking mesh nodes (micrometres) to world LPS mm. meshtools3d pins the
+    # mesh to the .inr array corner, and the INR header carries no origin or
+    # orientation, so without this the mesh has no relation to the image.
+    mesh_to_world: Path                # <heart_mesh_dir>/<id>_heart_mesh_to_world.txt
 
     # 06 myocardium model (anatomy model) -- the biv tet mesh post-processed
     # into a myocardium-only model. `model_dir` is the ROOT handed to
@@ -313,6 +324,12 @@ class Subject:
             seg_anatomy_smooth=(
                 anatomy_dir / f"{self.patient_id}_anatomy_smooth.nrrd"
             ),
+            seg_anatomy_resampled=(
+                anatomy_dir / f"{self.patient_id}_anatomy_resampled.nrrd"
+            ),
+            anatomy_frame_sidecar=(
+                anatomy_dir / f"{self.patient_id}_anatomy_frame.json"
+            ),
             seg_anatomy_refined_inr=(
                 anatomy_dir / f"{self.patient_id}_anatomy_refined.inr"
             ),
@@ -322,6 +339,7 @@ class Subject:
             heart_mesh_dir=heart_mesh_dir,
             heart_mesh_base=heart_mesh_dir / heart_mesh_name,
             heart_mesh_parfile=heart_mesh_dir / f"{heart_mesh_name}.par",
+            mesh_to_world=heart_mesh_dir / f"{heart_mesh_name}_to_world.txt",
             model_dir=model_dir,
             myo_mesh_dir=myo_mesh_dir,
             myo_mesh_base=myo_mesh_dir / myo_mesh_name,

@@ -95,6 +95,14 @@ _ANATOMY_MESH: list[ConfigKey] = [
     ConfigKey("mesh.out_vtk", False, "meshtools3d [output] out_vtk (meshtool makes the VTK)"),
 ]
 
+# frame: recover the world frame segsmooth and the INR format drop. No knobs of
+# its own -- it reads geometry off files that smooth and mesh already wrote, so
+# it only needs the dirnames that locate them.
+_ANATOMY_FRAME: list[ConfigKey] = [
+    ConfigKey("heart_mesh_dirname", "heart_mesh", "mesh subdir under <subject>/anatomy/"),
+    ConfigKey("model_dirname", "model", "model subdir under <subject>/anatomy/"),
+]
+
 # model: biv tet mesh -> myocardium-only model (extract by tag, simplify,
 # relabel). Uses meshtool, NOT meshtools3d -- and it needs the *install root*,
 # because `simplify_tag_topology` lives at <install>/standalones/ and is not on
@@ -152,6 +160,7 @@ MODE_KEYS: dict[tuple[str, str], list[ConfigKey]] = {
     ("anatomy", "refine"): _ANATOMY_REFINE,
     ("anatomy", "smooth"): _ANATOMY_SMOOTH,
     ("anatomy", "mesh"): _ANATOMY_MESH,
+    ("anatomy", "frame"): _ANATOMY_FRAME,
     ("anatomy", "model"): _ANATOMY_MODEL,
     ("scar", "segment"): _SCAR_SEGMENT,
     ("scar", "extract"): [],

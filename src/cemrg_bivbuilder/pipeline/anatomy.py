@@ -8,6 +8,8 @@
   (optional, but recommended in practice; the mesh step prefers it).
 - ``mesh`` — segmentation -> ``.inr`` -> meshtools3d tet mesh, then a
   ``meshtool convert`` to VTK.
+- ``frame`` — recover the world frame that segsmooth and the INR format drop,
+  writing the mesh -> world transform and verifying it against the refined seg.
 - ``model`` — the biv tet mesh post-processed into a myocardium-only model:
   extract by element tag, simplify the tag topology, relabel onto a
   project-wide target scheme.
@@ -585,9 +587,7 @@ def smooth(subj: Subject, params: SmoothParams,
     )
 
     in_image_path = subj.paths.seg_anatomy_refined
-    resampled_path = (
-        subj.paths.anatomy_dir / f"{subj.patient_id}_anatomy_resampled.nrrd"
-    )
+    resampled_path = subj.paths.seg_anatomy_resampled
     out = subj.paths.seg_anatomy_smooth
 
     if not in_image_path.exists():
@@ -636,6 +636,9 @@ def smooth(subj: Subject, params: SmoothParams,
 
     runner.segsmooth(job=job)
     logger.info("smooth done: %s", out)
+    # segsmooth has just dropped the rotation and mangled the spacing. Capture
+    # what was true either side of it, while both NRRDs are still on disk.
+    write_frame_sidecar(subj, capture_frame(subj))
     return out
 
 
@@ -795,6 +798,479 @@ def mesh(subj: Subject, params: MeshParams,
     if stage in ("all", "mesh"):
         out = build_mesh(subj, params, overrides=overrides,
                          output_name=output_name, force=force)
+        # meshtools3d pins the mesh to the .inr array corner, so until this is
+        # composed the mesh has no relation to the image it came from. Warn
+        # rather than raise: the mesh itself is fine, and `frame` can be re-run.
+        if output_name is None:
+            frame(subj, check=True, strict=False)
+        else:
+            logger.info("Custom mesh name %r: run `bivbuilder-anatomy frame` "
+                        "separately to write the mesh->world transform.",
+                        output_name)
+    return out
+
+
+# --------------------------------------------------------------------- #
+# frame — recover the world frame segsmooth and the INR format discard   #
+# --------------------------------------------------------------------- #
+# segtools is third-party and is NOT modified here. It reads NRRD spacing as the
+# diagonal of `space directions` whenever the header has no `spacings` key --
+# which is always, because SimpleITK writes the matrix form. For an oblique
+# acquisition that diagonal is `spacing * cos(theta)`, carrying a sign, so the
+# smoothed volume comes out mirrored on every axis whose entry is negative,
+# anisotropically stretched, and stripped of its rotation. `convert_image_to_inr`
+# then drops the origin, and meshtools3d rescales to micrometres.
+#
+# The composition is linear, so it inverts exactly. `smooth` captures the
+# geometry either side of segsmooth; this stage composes the inverse and checks
+# it against the reference segmentation.
+FRAME_SCHEMA = "bivbuilder.anatomy.frame/1"
+
+# The heart mesh covers the same anatomy as the reference segmentation, so both
+# containment and centroid mean something. Measured over the first cohort
+# (n=18): 93.8-96.5% of nodes contained, worst centroid delta 1.71 mm, against
+# <= 11.1% contained with no correction at all. These thresholds sit outside
+# that spread, so they catch a broken frame rather than an unusual subject.
+MIN_FOREGROUND_HIT = 0.90
+MAX_CENTROID_DELTA_MM = 3.0
+
+# The myocardium model is an extracted, tag-simplified SUBSET of that anatomy --
+# a hollow shell, proportionally far more surface than volume, so boundary
+# rounding costs it about five points (measured 86.3-92.8% over the same
+# cohort). Its centroid is legitimately offset from the whole segmentation's,
+# by up to 5.8 mm, so that comparison carries no signal and is not made. This
+# floor only catches a grossly wrong frame; the heart mesh is the real check.
+MIN_MODEL_FOREGROUND_HIT = 0.80
+
+
+@dataclass(frozen=True)
+class FrameCheck:
+    """What the recovered transform does to one mesh.
+
+    ``centroid_delta_mm`` is ``None`` where the mesh covers only part of the
+    reference, which makes the comparison meaningless rather than merely noisy.
+    """
+
+    mesh: str
+    role: str                  # "heart" (whole anatomy) | "model" (subset)
+    nodes: int
+    hit_before: float          # fraction of nodes inside the reference seg
+    hit_after: float
+    centroid_delta_mm: float | None
+    bbox_delta_mm: tuple[float, float, float]
+    min_hit: float
+
+    def passed(self) -> bool:
+        if self.hit_after < self.min_hit:
+            return False
+        if self.centroid_delta_mm is None:
+            return True
+        return self.centroid_delta_mm <= MAX_CENTROID_DELTA_MM
+
+
+def _nrrd_header(path: Path) -> dict:
+    import nrrd
+    return nrrd.read_header(str(path))
+
+
+def capture_frame(subj: Subject) -> "SmoothFrame":
+    """Read the geometry either side of segsmooth off disk.
+
+    Both files are needed and neither is sufficient: the resampled input is the
+    only record of the rotation segsmooth drops, and the smooth output is the
+    only record of where segsmooth put its origin.
+    """
+    import numpy as np
+    from pycemrg_image_analysis.utilities import SmoothFrame
+
+    src, out = subj.paths.seg_anatomy_resampled, subj.paths.seg_anatomy_smooth
+    for path, what in ((src, "resampled segsmooth input"),
+                       (out, "segsmooth output")):
+        if not path.exists():
+            raise FileNotFoundError(
+                f"Cannot capture the anatomy frame: {what} missing at {path}. "
+                "Re-run `bivbuilder-anatomy smooth --force`."
+            )
+
+    head_in, head_out = _nrrd_header(src), _nrrd_header(out)
+    if "space directions" not in head_in:
+        raise ValueError(
+            f"{src.name} carries no 'space directions', so the rotation "
+            "segsmooth dropped cannot be recovered from it."
+        )
+    if "spacings" not in head_out:
+        raise ValueError(
+            f"{out.name} carries no 'spacings', so the smooth grid size is "
+            "unknown. Re-run `bivbuilder-anatomy smooth --force`."
+        )
+
+    directions = np.asarray(head_in["space directions"], dtype=float)
+    origin = np.asarray(head_in.get("space origin", (0.0, 0.0, 0.0)), dtype=float)
+    if "axis mins" in head_out:
+        smooth_origin = np.asarray(head_out["axis mins"], dtype=float)
+    else:
+        # segtools writes `axis mins` only when given a padding, which
+        # SmoothParams always supplies. Without one it keeps the input origin.
+        logger.warning("%s has no 'axis mins'; assuming segsmooth kept the "
+                       "input origin.", out.name)
+        smooth_origin = origin
+
+    return SmoothFrame(
+        resampled_direction_rows=tuple(
+            tuple(float(v) for v in row) for row in directions),
+        resampled_origin=tuple(float(v) for v in origin),
+        resampled_spacing=tuple(
+            float(v) for v in np.linalg.norm(directions, axis=1)),
+        resampled_size=tuple(int(v) for v in head_in["sizes"]),
+        smooth_origin=tuple(float(v) for v in smooth_origin),
+        smooth_spacing=tuple(float(v) for v in head_out["spacings"]),
+        smooth_size=tuple(int(v) for v in head_out["sizes"]),
+    )
+
+
+def write_frame_sidecar(subj: Subject, frame_data: "SmoothFrame") -> Path:
+    """Persist the captured geometry beside the segmentation.
+
+    After this, recovery no longer depends on the resampled NRRD surviving.
+    """
+    from dataclasses import asdict
+
+    from pycemrg_image_analysis.utilities import believed_spacing
+
+    believed = believed_spacing(frame_data)
+    payload = {
+        "schema": FRAME_SCHEMA,
+        "patient_id": subj.patient_id,
+        "frame": asdict(frame_data),
+        "segsmooth_believed_spacing": [float(v) for v in believed],
+        "note": (
+            "segtools reads diag(space directions) as spacing when the NRRD "
+            "header has no 'spacings' key (segtools/image/extraio.py:140-142). "
+            "For an oblique acquisition that diagonal is spacing*cos(theta) "
+            "with a sign, so the smooth output is mirrored on the negative "
+            "axes and anisotropically stretched. This file records what was "
+            "true before that happened."
+        ),
+    }
+    path = subj.paths.anatomy_frame_sidecar
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload, indent=2) + "\n")
+    logger.info("Captured anatomy frame: %s", path.name)
+    logger.info("  segsmooth believed spacing=%s (true %s)",
+                [round(float(v), 4) for v in believed],
+                [round(v, 4) for v in frame_data.resampled_spacing])
+    return path
+
+
+def read_frame_sidecar(subj: Subject) -> "SmoothFrame":
+    """Load a previously captured frame."""
+    from pycemrg_image_analysis.utilities import SmoothFrame
+
+    path = subj.paths.anatomy_frame_sidecar
+    payload = json.loads(path.read_text())
+    schema = payload.get("schema")
+    if schema != FRAME_SCHEMA:
+        raise ValueError(
+            f"{path.name} has schema {schema!r}, expected {FRAME_SCHEMA!r}. "
+            "Delete it and re-run `bivbuilder-anatomy frame --force`."
+        )
+    raw = payload["frame"]
+    return SmoothFrame(
+        resampled_direction_rows=tuple(
+            tuple(float(v) for v in row)
+            for row in raw["resampled_direction_rows"]),
+        resampled_origin=tuple(float(v) for v in raw["resampled_origin"]),
+        resampled_spacing=tuple(float(v) for v in raw["resampled_spacing"]),
+        resampled_size=tuple(int(v) for v in raw["resampled_size"]),
+        smooth_origin=tuple(float(v) for v in raw["smooth_origin"]),
+        smooth_spacing=tuple(float(v) for v in raw["smooth_spacing"]),
+        smooth_size=tuple(int(v) for v in raw["smooth_size"]),
+    )
+
+
+def load_frame(subj: Subject, force: bool = False) -> "SmoothFrame":
+    """The captured frame, capturing and persisting it first if needed.
+
+    This is the backfill path for subjects meshed before the capture existed:
+    the two NRRD headers still hold everything required.
+    """
+    if subj.paths.anatomy_frame_sidecar.exists() and not force:
+        return read_frame_sidecar(subj)
+    frame_data = capture_frame(subj)
+    write_frame_sidecar(subj, frame_data)
+    return frame_data
+
+
+def rescale_factor(parfile: Path) -> float:
+    """``[meshing] rescaleFactor`` from a meshtools3d parfile.
+
+    Read rather than assumed: it decides whether mesh points are micrometres or
+    millimetres, and getting it wrong scales the mesh by 1000.
+    """
+    import configparser
+
+    from pycemrg_image_analysis.utilities import DEFAULT_RESCALE_FACTOR
+
+    if not parfile.exists():
+        logger.warning("No parfile at %s; assuming rescaleFactor=%s.",
+                       parfile, DEFAULT_RESCALE_FACTOR)
+        return DEFAULT_RESCALE_FACTOR
+    parser = configparser.ConfigParser()
+    parser.read(parfile)
+    try:
+        # ConfigParser lowercases keys, so the .par's "rescaleFactor" arrives
+        # here as "rescalefactor".
+        return float(parser["meshing"]["rescalefactor"])
+    except (KeyError, ValueError):
+        logger.warning("%s has no readable [meshing] rescaleFactor; assuming "
+                       "%s.", parfile.name, DEFAULT_RESCALE_FACTOR)
+        return DEFAULT_RESCALE_FACTOR
+
+
+def mesh_world_affine(subj: Subject, force: bool = False) -> "np.ndarray":
+    """The 4x4 taking this subject's mesh nodes to world LPS millimetres.
+
+    Which arithmetic applies depends on what was meshed. A mesh built from the
+    smooth output carries segsmooth's distortion; one built straight from the
+    refined segmentation carries only the INR format's origin loss.
+    """
+    import SimpleITK as sitk
+
+    from pycemrg_image_analysis.utilities import (
+        image_mesh_to_world_affine,
+        load_image,
+        mesh_to_world_affine,
+    )
+
+    factor = rescale_factor(subj.paths.heart_mesh_parfile)
+    source = mesh_source(subj)
+    if source == subj.paths.seg_anatomy_smooth:
+        return mesh_to_world_affine(load_frame(subj, force=force), factor)
+
+    logger.info("Mesh source is %s (no segsmooth), so only the INR origin loss "
+                "applies.", source.name)
+    image: sitk.Image = load_image(source)
+    import numpy as np
+    return image_mesh_to_world_affine(
+        direction_columns=np.asarray(image.GetDirection(), float).reshape(3, 3),
+        origin=image.GetOrigin(),
+        rescale_factor=factor,
+    )
+
+
+def write_mesh_to_world(subj: Subject, affine: "np.ndarray",
+                        path: Path | None = None) -> Path:
+    """Write the 4x4 as text, with the convention stated in the header."""
+    import numpy as np
+
+    out = path or subj.paths.mesh_to_world
+    out.parent.mkdir(parents=True, exist_ok=True)
+    factor = rescale_factor(subj.paths.heart_mesh_parfile)
+    units = "micrometres" if factor == 1000.0 else f"mesh units (rescale {factor:g})"
+    header = "\n".join(
+        "# " + line for line in (
+            "mesh -> world affine, 4x4, row-major.",
+            f"Input : {subj.paths.heart_mesh_base.name}.pts node coordinates, {units}.",
+            "Output: world LPS millimetres — the frame of "
+            f"{subj.paths.seg_anatomy_refined.name} as SimpleITK reads it.",
+            "        For RAS (nibabel, NIfTI on disk) negate rows 0 and 1.",
+            "Apply : world = A[:3,:3] @ p + A[:3,3]",
+            "Recovers the rotation, mirroring and anisotropic stretch dropped by",
+            "segsmooth, plus the origin dropped by the INR format.",
+            "Written by `bivbuilder-anatomy frame`. Do not hand-edit.",
+        )
+    )
+    np.savetxt(out, np.asarray(affine, dtype=float), fmt="%.12g",
+               header=header, comments="")
+    logger.info("Wrote mesh->world transform: %s", out)
+    return out
+
+
+def _index_affine(image: "sitk.Image") -> "np.ndarray":
+    """Voxel (x, y, z) -> world LPS mm, from a SimpleITK image."""
+    import numpy as np
+
+    affine = np.eye(4)
+    affine[:3, :3] = (np.asarray(image.GetDirection(), float).reshape(3, 3)
+                      @ np.diag(np.asarray(image.GetSpacing(), float)))
+    affine[:3, 3] = np.asarray(image.GetOrigin(), float)
+    return affine
+
+
+def _foreground_hit_rate(points: "np.ndarray", image: "sitk.Image") -> float:
+    """Fraction of world-space points landing on a labelled voxel."""
+    import numpy as np
+    import SimpleITK as sitk
+
+    from pycemrg_image_analysis.utilities import apply_affine
+
+    array = sitk.GetArrayFromImage(image)          # (z, y, x)
+    size = np.asarray(image.GetSize())             # (x, y, z)
+    index = np.rint(
+        apply_affine(np.linalg.inv(_index_affine(image)), points)).astype(int)
+    inside = np.all((index >= 0) & (index < size), axis=1)
+    hits = np.zeros(len(index), dtype=bool)
+    chosen = index[inside]
+    hits[inside] = array[chosen[:, 2], chosen[:, 1], chosen[:, 0]] > 0
+    return float(hits.mean()) if len(hits) else 0.0
+
+
+def _foreground_world(image: "sitk.Image") -> "np.ndarray":
+    """World coordinates of every labelled voxel."""
+    import numpy as np
+    import SimpleITK as sitk
+
+    from pycemrg_image_analysis.utilities import apply_affine
+
+    voxels = np.argwhere(sitk.GetArrayFromImage(image) > 0)   # (z, y, x)
+    return apply_affine(_index_affine(image), voxels[:, ::-1].astype(float))
+
+
+def _read_pts(path: Path) -> "np.ndarray":
+    import numpy as np
+    return np.loadtxt(path, skiprows=1, ndmin=2)
+
+
+def _write_pts(path: Path, points: "np.ndarray") -> None:
+    import numpy as np
+    with path.open("w") as handle:
+        handle.write(f"{len(points)}\n")
+        np.savetxt(handle, points, fmt="%.6f")
+
+
+def check_mesh_frame(pts_path: Path, affine: "np.ndarray",
+                     reference: "sitk.Image", factor: float,
+                     role: str = "heart") -> FrameCheck:
+    """Measure the transform by where the mesh nodes land.
+
+    The reference is the refined segmentation: the last artefact in the arm that
+    still carries a trustworthy world frame.
+
+    ``role`` says how much of that reference the mesh is expected to cover, which
+    decides the containment floor and whether a centroid comparison is made.
+    """
+    import numpy as np
+
+    from pycemrg_image_analysis.utilities import apply_affine
+
+    points = _read_pts(pts_path)
+    world = apply_affine(affine, points)
+    # Dividing by the rescale factor is what the mesh gets today with no frame
+    # correction at all -- the baseline the fix has to beat.
+    before = _foreground_hit_rate(points / factor, reference)
+    after = _foreground_hit_rate(world, reference)
+
+    seg_world = _foreground_world(reference)
+    bbox = np.abs(np.concatenate([
+        world.min(0) - seg_world.min(0), world.max(0) - seg_world.max(0),
+    ]).reshape(2, 3)).max(0)
+    # A hollow shell still spans the full bounding box, so bbox stays meaningful
+    # for both roles; the centroid does not.
+    #
+    # A large bbox delta alongside good containment is not a frame error:
+    # `smooth` runs keep_largest_structure, so a reference carrying a
+    # disconnected island (one subject of the first cohort had a 9646-voxel
+    # second component, 16 mm past the mesh) legitimately extends beyond it.
+    return FrameCheck(
+        mesh=pts_path.name,
+        role=role,
+        nodes=len(points),
+        hit_before=before,
+        hit_after=after,
+        centroid_delta_mm=(
+            float(np.linalg.norm(world.mean(0) - seg_world.mean(0)))
+            if role == "heart" else None),
+        bbox_delta_mm=tuple(float(v) for v in bbox),
+        min_hit=(MIN_FOREGROUND_HIT if role == "heart"
+                 else MIN_MODEL_FOREGROUND_HIT),
+    )
+
+
+def frame(subj: Subject, force: bool = False, check: bool = True,
+          emit_world_pts: bool = False, strict: bool = True) -> Path:
+    """Compose, write and verify the mesh -> world transform.
+
+    Also backfills subjects meshed before the capture existed: the two NRRD
+    headers still hold everything the recovery needs, so no re-run of ``smooth``
+    or ``mesh`` is required.
+
+    ``strict=False`` logs a failed verification instead of raising, so a mesh
+    build is not undone by a frame it cannot fix. The dedicated ``frame``
+    command keeps ``strict=True`` and is the authoritative check.
+
+    Returns the path of the written transform.
+    """
+    from pycemrg_image_analysis.utilities import load_image, lps_to_ras
+
+    import numpy as np
+
+    affine = mesh_world_affine(subj, force=force)
+    out = write_mesh_to_world(subj, affine)
+    logger.info("  mesh->world LPS:")
+    for row in np.asarray(affine):
+        logger.info("    %s", "  ".join(f"{v: .6g}" for v in row))
+    logger.info("  (RAS row 0/1 signs flipped: %s)",
+                "  ".join(f"{v: .6g}" for v in lps_to_ras(affine)[0]))
+
+    if not check and not emit_world_pts:
+        return out
+
+    reference_path = subj.paths.seg_anatomy_refined
+    if not reference_path.exists():
+        logger.warning("No refined segmentation at %s; skipping verification.",
+                       reference_path)
+        return out
+    reference = load_image(reference_path)
+    factor = rescale_factor(subj.paths.heart_mesh_parfile)
+
+    # `model` preserves node coordinates verbatim, so the myocardium mesh sits
+    # in exactly the same frame and takes the same transform -- it is checked
+    # for reassurance, under looser criteria, not because it could differ.
+    candidates = [(subj.paths.heart_mesh_base.with_suffix(".pts"), "heart"),
+                  (subj.paths.myo_mesh_base.with_suffix(".pts"), "model")]
+    failures: list[FrameCheck] = []
+    checked = 0
+    for pts_path, role in candidates:
+        if not pts_path.exists():
+            continue
+        checked += 1
+        if emit_world_pts:
+            from pycemrg_image_analysis.utilities import apply_affine
+            world_path = pts_path.with_name(f"{pts_path.stem}_world.pts")
+            _write_pts(world_path, apply_affine(affine, _read_pts(pts_path)))
+            logger.info("Wrote world-space nodes: %s", world_path.name)
+        if not check:
+            continue
+        result = check_mesh_frame(pts_path, affine, reference, factor, role=role)
+        centroid = ("n/a (subset of the reference)"
+                    if result.centroid_delta_mm is None
+                    else f"{result.centroid_delta_mm:.2f} mm")
+        logger.info("%s [%s]: %d nodes, in-segmentation %.1f%% -> %.1f%%, "
+                    "centroid delta %s, bbox delta %s mm",
+                    result.mesh, result.role, result.nodes,
+                    100 * result.hit_before, 100 * result.hit_after,
+                    centroid, [round(v, 2) for v in result.bbox_delta_mm])
+        if not result.passed():
+            failures.append(result)
+
+    if check and checked == 0:
+        logger.warning("No mesh found to verify; wrote the transform unchecked.")
+    if failures:
+        detail = "; ".join(
+            f"{f.mesh} [{f.role}]: {100 * f.hit_after:.1f}% in segmentation "
+            f"(needs {100 * f.min_hit:.0f}%)"
+            + ("" if f.centroid_delta_mm is None
+               else f", centroid delta {f.centroid_delta_mm:.2f} mm "
+                    f"(needs <= {MAX_CENTROID_DELTA_MM:g} mm)")
+            for f in failures)
+        message = (
+            f"Recovered frame failed verification for {subj.patient_id} "
+            f"({detail}). The mesh and the captured frame may not belong to "
+            "the same run — re-run `smooth` and `mesh`."
+        )
+        if strict:
+            raise ValueError(message)
+        logger.error("%s", message)
     return out
 
 
