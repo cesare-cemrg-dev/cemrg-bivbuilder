@@ -1126,18 +1126,6 @@ def _foreground_world(image: "sitk.Image") -> "np.ndarray":
     return apply_affine(_index_affine(image), voxels[:, ::-1].astype(float))
 
 
-def _read_pts(path: Path) -> "np.ndarray":
-    import numpy as np
-    return np.loadtxt(path, skiprows=1, ndmin=2)
-
-
-def _write_pts(path: Path, points: "np.ndarray") -> None:
-    import numpy as np
-    with path.open("w") as handle:
-        handle.write(f"{len(points)}\n")
-        np.savetxt(handle, points, fmt="%.6f")
-
-
 def check_mesh_frame(pts_path: Path, affine: "np.ndarray",
                      reference: "sitk.Image", factor: float,
                      role: str = "heart") -> FrameCheck:
@@ -1152,8 +1140,9 @@ def check_mesh_frame(pts_path: Path, affine: "np.ndarray",
     import numpy as np
 
     from pycemrg_image_analysis.utilities import apply_affine
+    from pycemrg_model_creation.utilities.mesh import read_pts
 
-    points = _read_pts(pts_path)
+    points = read_pts(pts_path)
     world = apply_affine(affine, points)
     # Dividing by the rescale factor is what the mesh gets today with no frame
     # correction at all -- the baseline the fix has to beat.
@@ -1236,8 +1225,9 @@ def frame(subj: Subject, force: bool = False, check: bool = True,
         checked += 1
         if emit_world_pts:
             from pycemrg_image_analysis.utilities import apply_affine
+            from pycemrg_model_creation.utilities.mesh import read_pts, write_pts
             world_path = pts_path.with_name(f"{pts_path.stem}_world.pts")
-            _write_pts(world_path, apply_affine(affine, _read_pts(pts_path)))
+            write_pts(apply_affine(affine, read_pts(pts_path)), world_path)
             logger.info("Wrote world-space nodes: %s", world_path.name)
         if not check:
             continue

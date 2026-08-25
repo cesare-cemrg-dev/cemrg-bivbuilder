@@ -33,6 +33,7 @@ UNITS
     meshtools3d default ``rescaleFactor=1000``. Output is world LPS millimetres.
     For RAS (nibabel, NIfTI on disk) negate rows 0 and 1 of the matrix.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -84,8 +85,9 @@ def read_pts(path: Path) -> np.ndarray:
     if len(points) != declared:
         # Not fatal -- the coordinates are still usable -- but it means the file
         # was truncated or hand-edited, and the caller should know.
-        logger.warning("%s: header says %d nodes, found %d.",
-                       path.name, declared, len(points))
+        logger.warning(
+            "%s: header says %d nodes, found %d.", path.name, declared, len(points)
+        )
     return points
 
 
@@ -101,8 +103,9 @@ def apply_transform(matrix: np.ndarray, points: np.ndarray) -> np.ndarray:
     return (matrix[:3, :3] @ points.T).T + matrix[:3, 3]
 
 
-def convert(matrix: np.ndarray, src: Path, suffix: str,
-            force: bool = False) -> Path | None:
+def convert(
+    matrix: np.ndarray, src: Path, suffix: str, force: bool = False
+) -> Path | None:
     """Transform one ``.pts``. Returns the output path, or None if skipped."""
     dst = src.with_name(f"{src.stem}{suffix}{src.suffix}")
     if dst == src:
@@ -114,9 +117,13 @@ def convert(matrix: np.ndarray, src: Path, suffix: str,
     points = read_pts(src)
     world = apply_transform(matrix, points)
     write_pts(dst, world)
-    logger.info("%s -> %s  (%d nodes, centroid %s)",
-                src.name, dst.name, len(world),
-                np.array2string(world.mean(axis=0), precision=1))
+    logger.info(
+        "%s -> %s  (%d nodes, centroid %s)",
+        src.name,
+        dst.name,
+        len(world),
+        np.array2string(world.mean(axis=0), precision=1),
+    )
     return dst
 
 
@@ -125,16 +132,25 @@ def main() -> int:
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    parser.add_argument("transform", type=Path,
-                        help="4x4 mesh->world matrix, e.g. <id>_mesh_to_world.txt.")
-    parser.add_argument("pts", type=Path, nargs="+",
-                        help="One or more CARP .pts files to transform.")
-    parser.add_argument("--suffix", default="_world",
-                        help="Appended to the output stem (default: %(default)s).")
-    parser.add_argument("--force", action="store_true",
-                        help="Overwrite an existing output.")
-    parser.add_argument("-q", "--quiet", action="store_true",
-                        help="Only report warnings and errors.")
+    parser.add_argument(
+        "transform",
+        type=Path,
+        help="4x4 mesh->world matrix, e.g. <id>_mesh_to_world.txt.",
+    )
+    parser.add_argument(
+        "pts", type=Path, nargs="+", help="One or more CARP .pts files to transform."
+    )
+    parser.add_argument(
+        "--suffix",
+        default="_world",
+        help="Appended to the output stem (default: %(default)s).",
+    )
+    parser.add_argument(
+        "--force", action="store_true", help="Overwrite an existing output."
+    )
+    parser.add_argument(
+        "-q", "--quiet", action="store_true", help="Only report warnings and errors."
+    )
     args = parser.parse_args()
 
     logging.basicConfig(
