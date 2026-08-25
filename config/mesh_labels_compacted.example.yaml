@@ -1,0 +1,27 @@
+# Per-subject source label registry — COMPACTED scheme.
+#
+# Written by `bivbuilder labels mesh-override --compacted` to
+# <subject_dir>/mesh_labels.yaml, where it overrides the project default
+# (<config_dir>/anatomy/mesh_labels.yaml) for this subject only.
+#
+# Use it when the subject's mesh came out renumbered 1..8 rather than carrying
+# the native values: segsmooth compacts the sorted label set positionally, so
+# roughly half a cohort arrives in this scheme and half in the native one.
+# `bivbuilder labels mesh -p <id>` shows which one you have.
+#
+# Ao_wall (106) reaches neither scheme, so it is absent here too.
+
+labels:
+  LV_BP: 1
+  LV_myo: 2
+  RV_BP: 3
+  RV_myo: 4
+  MV: 5
+  TV: 6
+  AV: 7
+  PV: 8
+
+# `MYOCARDIUM` is what gets extracted. Narrow it to [LV_myo] for an LV-only
+# model; the rest of the pipeline needs no other change.
+groups:
+  MYOCARDIUM: [LV_myo, RV_myo]

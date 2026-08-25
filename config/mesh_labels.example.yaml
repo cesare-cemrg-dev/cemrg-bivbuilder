@@ -1,10 +1,10 @@
-# Source label registry for `sandbox/refine_myo.py` — "what do the element
+# Source label registry for `bivbuilder-anatomy model` — "what do the element
 # tags in the heart mesh mean *right now*".
 #
-# Copy to <config_dir>/anatomy/mesh_labels.yaml as the PROJECT default. When a
-# subject's mesh disagrees, drop a per-subject override at
-# <subject_dir>/mesh_labels.yaml (`refine_myo.py --init-subject-labels` writes
-# the compacted variant below as a starting point).
+# `bivbuilder config init` seeds this to <config_dir>/anatomy/mesh_labels.yaml
+# as the PROJECT default. When a subject's mesh disagrees, drop a per-subject
+# override at <subject_dir>/mesh_labels.yaml (`bivbuilder labels mesh-override
+# --compacted -p <id>` writes the compacted variant as a starting point).
 #
 # This file carries the NATIVE scheme — the label values that
 # config/anatomy/labels.yaml feeds into the refine stage, surviving into the

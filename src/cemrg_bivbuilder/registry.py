@@ -95,6 +95,21 @@ _ANATOMY_MESH: list[ConfigKey] = [
     ConfigKey("mesh.out_vtk", False, "meshtools3d [output] out_vtk (meshtool makes the VTK)"),
 ]
 
+# model: biv tet mesh -> myocardium-only model (extract by tag, simplify,
+# relabel). Uses meshtool, NOT meshtools3d -- and it needs the *install root*,
+# because `simplify_tag_topology` lives at <install>/standalones/ and is not on
+# PATH. The two element-tag registries it reads (mesh_labels.yaml /
+# model_labels.yaml) are files, not config keys, so only their names appear
+# here.
+_ANATOMY_MODEL: list[ConfigKey] = [
+    ConfigKey("model_dirname", "model", "model subdir under <subject>/anatomy/"),
+    ConfigKey("model.simplify", True, "run simplify_tag_topology"),
+    ConfigKey("mesh_labels_name", "mesh_labels.yaml", "source tag registry filename"),
+    ConfigKey("model_labels_name", "model_labels.yaml", "target tag registry filename"),
+    ConfigKey("meshtool_dir", None, "dir holding the meshtool binary"),
+    ConfigKey("carp_install_dir", None, "CARPentry install; overrides meshtool_dir"),
+]
+
 # --- scar arm -----------------------------------------------------------
 # segment: VentriScar (nnU-Net) in Docker. Separate entry point from `detect`,
 # which manufactures a mask from CVI42 contours -- none of the detection.*
@@ -137,6 +152,7 @@ MODE_KEYS: dict[tuple[str, str], list[ConfigKey]] = {
     ("anatomy", "refine"): _ANATOMY_REFINE,
     ("anatomy", "smooth"): _ANATOMY_SMOOTH,
     ("anatomy", "mesh"): _ANATOMY_MESH,
+    ("anatomy", "model"): _ANATOMY_MODEL,
     ("scar", "segment"): _SCAR_SEGMENT,
     ("scar", "extract"): [],
     ("scar", "detect"): _SCAR_DETECT,

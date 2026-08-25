@@ -21,8 +21,25 @@ from pycemrg_model_creation.tools import MeshtoolWrapper
 from cemrg_bivbuilder.subject import Subject
 
 
+def standalones_root(subj: Subject) -> Path | None:
+    """The meshtool *install root* — the dir whose ``standalones/`` holds the
+    extra binaries (``simplify_tag_topology``).
+
+    Not the same thing as "where the meshtool binary is": for a CARPentry
+    install the bundled meshtool lives under ``<carp>/meshtool/``, and for a
+    standalone build ``meshtool_dir`` is both the binary's dir and the install
+    root. Returns None when neither is configured.
+    """
+    if subj.carp_install_dir is not None:
+        return Path(subj.carp_install_dir) / "meshtool"
+    if subj.meshtool_dir is not None:
+        return Path(subj.meshtool_dir)
+    return None
+
+
 def build_meshtool_wrapper(subj: Subject,
-                           logger: logging.Logger | None = None) -> MeshtoolWrapper:
+                           logger: logging.Logger | None = None,
+                           need_standalones: bool = False) -> MeshtoolWrapper:
     """Construct a MeshtoolWrapper from the subject's runner config.
 
     The user-facing question is "do I have a local meshtool, or not": a local
@@ -39,13 +56,21 @@ def build_meshtool_wrapper(subj: Subject,
        already resolve.
     3. neither -> fail loudly.
 
-    Note ``MeshtoolWrapper``'s ``meshtool_install_dir`` argument is deliberately
-    not passed: it only locates ``<install>/standalones/simplify_tag_topology``
-    and has no bearing on how ``meshtool`` itself is found (the wrapper always
-    invokes a bare ``meshtool``, which is why PATH is what matters). Pass it if
-    and when a caller needs the standalone.
+    ``MeshtoolWrapper``'s ``meshtool_install_dir`` argument has no bearing on
+    how ``meshtool`` itself is found — it only locates
+    ``<install>/standalones/simplify_tag_topology``, so it is passed only when
+    ``need_standalones`` is set (``anatomy model``). The wrapper always invokes
+    a bare ``meshtool``, which is why PATH is what matters otherwise.
+
+    Setting ``need_standalones`` does not guarantee the standalone exists: the
+    root may be a bundled release whose binary sits one level down in ``bin/``.
+    Ask the wrapper (``is_simplify_topology_available``) rather than assume —
+    it degrades to a warning and carries on unsimplified if you do not.
     """
     logger = logger or logging.getLogger(__name__)
+    install_dir = standalones_root(subj) if need_standalones else None
+    if install_dir is not None:
+        logger.info("meshtool install root (standalones): %s", install_dir)
 
     if subj.carp_install_dir is not None:
         config_sh = Path(subj.carp_install_dir) / "config.sh"
@@ -61,7 +86,9 @@ def build_meshtool_wrapper(subj: Subject,
             carp_config_path=config_sh,
             logger=logger,
         )
-        return MeshtoolWrapper.from_carp_runner(carp)
+        # from_carp_runner() is this constructor with meshtool_install_dir=None,
+        # so one call covers both the standalone-needing and plain cases.
+        return MeshtoolWrapper(carp, meshtool_install_dir=install_dir)
 
     if subj.meshtool_dir is not None:
         meshtool_bin = subj.meshtool_bin  # <meshtool_dir>/meshtool
@@ -75,7 +102,8 @@ def build_meshtool_wrapper(subj: Subject,
         os.environ["PATH"] = (
             f"{subj.meshtool_dir}{os.pathsep}{os.environ.get('PATH', '')}"
         )
-        return MeshtoolWrapper(CommandRunner(logger=logger))
+        return MeshtoolWrapper(CommandRunner(logger=logger),
+                               meshtool_install_dir=install_dir)
 
     raise ValueError(
         "No meshtool available: set 'meshtool_dir' (a local meshtool install) "

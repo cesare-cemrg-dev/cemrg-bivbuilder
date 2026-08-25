@@ -16,6 +16,7 @@ from cemrg_bivbuilder.subject import (
     DetectionParams,
     LgeParams,
     MeshParams,
+    ModelParams,
     SmoothParams,
     Subject,
 )
@@ -303,6 +304,12 @@ def load_mesh_params(config_path: Path | None = None) -> MeshParams:
     return MeshParams(out_vtk=bool(me.get("out_vtk", False)))
 
 
+def load_model_params(config_path: Path | None = None) -> ModelParams:
+    """Read the optional ``model:`` block. Defaults match ModelParams."""
+    mo = _read(config_path).get("model", {}) or {}
+    return ModelParams(simplify=bool(mo.get("simplify", True)))
+
+
 # --------------------------------------------------------------------- #
 # Folder-anchor config discovery (CLI)                                   #
 # --------------------------------------------------------------------- #
@@ -521,6 +528,19 @@ def smooth_params_from_cli(config_path: Path | str,
                            else base.smooth_resolution),
         fuzz=base.fuzz,
         padding=base.padding,
+    )
+
+
+def model_params_from_cli(config_path: Path | str,
+                          simplify: bool | None = None) -> ModelParams:
+    """Build ModelParams from the config block + the click ``--no-simplify``.
+
+    ``simplify=None`` means "the flag was not given", so the config value
+    stands; ``anatomy model`` passes ``False`` only when the user asked for it.
+    """
+    base = load_model_params(config_path=config_path)
+    return ModelParams(
+        simplify=simplify if simplify is not None else base.simplify,
     )
 
 

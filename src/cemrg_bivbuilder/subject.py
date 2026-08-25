@@ -110,6 +110,22 @@ class SubjectPaths:
     heart_mesh_base: Path              # <heart_mesh_dir>/<id>_heart_mesh  (basename, no ext)
     heart_mesh_parfile: Path           # <heart_mesh_dir>/<id>_heart_mesh.par
 
+    # 06 myocardium model (anatomy model) -- the biv tet mesh post-processed
+    # into a myocardium-only model. `model_dir` is the ROOT handed to
+    # pycemrg-model-creation's RefinementPathBuilder, which hangs `refined/`
+    # (the result) and `tmp/` (intermediates) off it -- so the mesh does NOT
+    # land in model_dir itself.
+    model_dir: Path                    # <anatomy_dir>/<model_dirname>/
+    myo_mesh_dir: Path                 # <model_dir>/refined/
+    myo_mesh_base: Path                # <myo_mesh_dir>/<id>_myo  (basename, no ext)
+    # Element-tag registries for the model step. Source = "what the mesh tags
+    # mean now" (varies per subject: some meshes come out compacted to 1..N,
+    # hence the override); target = "what they should be" (project-wide by
+    # construction -- the point is every subject landing on the same tags).
+    mesh_labels_project: Path          # <anatomy_config_dir>/mesh_labels.yaml
+    mesh_labels_subject: Path          # <subject_dir>/mesh_labels.yaml  (override)
+    model_labels_project: Path         # <anatomy_config_dir>/model_labels.yaml
+
     # 05 mesh artefacts (script 5) -- collocated under subject_dir
     output_mesh_dir: Path              # <subject_dir>/<mesh_subdir>/
     torso_mesh_base: Path              # <output_mesh_dir>/torso_tet  (CARP basename)
@@ -168,7 +184,6 @@ class Subject:
     # two different programs, two different handlers, two different config
     # keys. Only `anatomy mesh` needs this one.
     m3d_dir: Path | None = None
-    m3d_dir: Path | None = None
 
     # Layout overrides -- subject data side
     cvi42wsx_dirname: str = "cvi42wsx"
@@ -206,6 +221,15 @@ class Subject:
     heart_mesh_dirname: str = "heart_mesh"
     heart_mesh_template: str = "{patient_id}_heart_mesh"
 
+    # Layout overrides -- myocardium model side (anatomy model). The `refined/`
+    # subdir is NOT an override: RefinementPathBuilder owns that name, and
+    # restating it as a knob here would let the two disagree.
+    model_dirname: str = "model"
+    myo_mesh_template: str = "{patient_id}_myo"
+    # Same filename in both scopes; the resolver prefers the per-subject copy.
+    mesh_labels_name: str = "mesh_labels.yaml"
+    model_labels_name: str = "model_labels.yaml"
+
     # Filename templates
     cine_stack_template: str = "Patient-{patient_id}-LVSA-stack.nii.gz"
     volume_nifti_name: str = "volume.nii.gz"
@@ -233,6 +257,12 @@ class Subject:
         lge_config_dir = config_dir / self.lge_config_dirname
         heart_mesh_dir = anatomy_dir / self.heart_mesh_dirname
         heart_mesh_name = self.heart_mesh_template.format(patient_id=self.patient_id)
+        anatomy_config_dir = config_dir / self.anatomy_config_dirname
+        model_dir = anatomy_dir / self.model_dirname
+        # "refined" is RefinementPathBuilder's default subdir; spelled here so
+        # SubjectPaths names the same file the builder will write.
+        myo_mesh_dir = model_dir / "refined"
+        myo_mesh_name = self.myo_mesh_template.format(patient_id=self.patient_id)
 
         return SubjectPaths(
             patient_id=self.patient_id,
@@ -267,7 +297,7 @@ class Subject:
             lge_config_dir=lge_config_dir,
             lge_models_manifest=lge_config_dir / self.lge_models_name,
             anatomy_dir=anatomy_dir,
-            anatomy_config_dir=config_dir / self.anatomy_config_dirname,
+            anatomy_config_dir=anatomy_config_dir,
             cine_sax=anatomy_dir / self.cine_sax_name,
             cine_lax2=anatomy_dir / self.cine_lax2_name,
             cine_lax4=anatomy_dir / self.cine_lax4_name,
@@ -292,8 +322,14 @@ class Subject:
             heart_mesh_dir=heart_mesh_dir,
             heart_mesh_base=heart_mesh_dir / heart_mesh_name,
             heart_mesh_parfile=heart_mesh_dir / f"{heart_mesh_name}.par",
+            model_dir=model_dir,
+            myo_mesh_dir=myo_mesh_dir,
+            myo_mesh_base=myo_mesh_dir / myo_mesh_name,
+            mesh_labels_project=anatomy_config_dir / self.mesh_labels_name,
+            mesh_labels_subject=subject_dir / self.mesh_labels_name,
+            model_labels_project=anatomy_config_dir / self.model_labels_name,
             anatomy_labels_project=(
-                config_dir / self.anatomy_config_dirname / self.anatomy_labels_name
+                anatomy_config_dir / self.anatomy_labels_name
             ),
             anatomy_labels_subject=subject_dir / self.anatomy_labels_name,
         )
@@ -416,6 +452,24 @@ class MeshParams:
     """
 
     out_vtk: bool = False              # [output] out_vtk; see above before enabling
+
+
+# --------------------------------------------------------------------- #
+# Model params (anatomy model)                                           #
+# --------------------------------------------------------------------- #
+@dataclass(frozen=True)
+class ModelParams:
+    """Run-knobs for ``anatomy model`` (biv mesh -> myocardium model).
+
+    ``simplify`` drives ``simplify_tag_topology``. It is a config knob rather
+    than a hardcoded default because the standalone is not part of every
+    meshtool install: a site without it must be able to turn the step off
+    once, in config, instead of remembering ``--no-simplify`` every run.
+    Turning it off is not free -- an unsimplified mesh is indistinguishable
+    from a simplified one on disk, so the mode says which it produced.
+    """
+
+    simplify: bool = True              # run simplify_tag_topology
 
 
 # --------------------------------------------------------------------- #

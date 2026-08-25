@@ -4,6 +4,7 @@
   refine   biventricular_basic -> mesh-ready biv label map.
   smooth   resample + segsmooth the refined seg (optional, recommended).
   mesh     .inr -> meshtools3d native biv tet mesh -> VTK via meshtool.
+  model    biv tet mesh -> myocardium-only model (extract, simplify, relabel).
 """
 from __future__ import annotations
 
@@ -14,6 +15,7 @@ from cemrg_bivbuilder.cli.options import anchor_options, resolve_subject
 from cemrg_bivbuilder.config import (
     anatomy_params_from_cli,
     load_mesh_params,
+    model_params_from_cli,
     parse_par_overrides,
     smooth_params_from_cli,
 )
@@ -22,7 +24,7 @@ from cemrg_bivbuilder.pipeline import anatomy as anatomy_pipeline
 
 @click.group()
 def anatomy() -> None:
-    """Image-derived anatomy: segment, refine, smooth, mesh."""
+    """Image-derived anatomy: segment, refine, smooth, mesh, model."""
     setup_logging()
 
 
@@ -105,6 +107,48 @@ def mesh(root, config_path, patient_id, data_root, print_config,
         raise click.BadParameter(str(exc), param_hint="--set") from exc
     anatomy_pipeline.mesh(subj, params, overrides=par_overrides,
                           output_name=output_name, stage=stage, force=force)
+
+
+@anatomy.command("model")
+@anchor_options
+@click.option("--name", "output_name", default=None,
+              help="Model mesh basename (default: <id>_myo).")
+@click.option("--no-simplify", is_flag=True,
+              help="Skip simplify_tag_topology (overrides config "
+                   "model.simplify).")
+@click.option("--list-tags", is_flag=True,
+              help="Moved: use `bivbuilder labels mesh -p <id>`.")
+@click.option("--init-subject-labels", is_flag=True,
+              help="Moved: use `bivbuilder labels mesh-override -p <id>`.")
+@click.option("--force", is_flag=True,
+              help="Re-run even if the model mesh exists.")
+def model(root, config_path, patient_id, data_root, print_config,
+          output_name, no_simplify, list_tags, init_subject_labels,
+          force) -> None:
+    """Post-process the biv tet mesh into a myocardium-only model.
+
+    Extracts the myocardial elements by tag, simplifies the tag topology and
+    relabels them onto the project-wide target scheme. Reads two element-tag
+    registries: mesh_labels.yaml (what the tags mean now — per-subject
+    override wins) and model_labels.yaml (what they should be).
+    """
+    # The two moved flags are kept as signposts, not aliases: they used to be
+    # this mode's own switches in the sandbox script, and a bare "no such
+    # option" would not say where the behaviour went.
+    if list_tags:
+        raise click.UsageError(
+            f"--list-tags moved to the labels group: "
+            f"`bivbuilder labels mesh -p {patient_id}`."
+        )
+    if init_subject_labels:
+        raise click.UsageError(
+            f"--init-subject-labels moved to the labels group: "
+            f"`bivbuilder labels mesh-override --compacted -p {patient_id}`."
+        )
+    subj = resolve_subject(config_path, root, patient_id, data_root, print_config)
+    params = model_params_from_cli(subj.config_file,
+                                   simplify=False if no_simplify else None)
+    anatomy_pipeline.model(subj, params, output_name=output_name, force=force)
 
 
 if __name__ == "__main__":

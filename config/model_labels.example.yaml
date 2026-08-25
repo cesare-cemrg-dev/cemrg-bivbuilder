@@ -1,9 +1,10 @@
-# Target label registry for `sandbox/refine_myo.py` — "what should the element
-# tags in the myocardium model BE".
+# Target label registry for `bivbuilder-anatomy model` — "what should the
+# element tags in the myocardium model BE".
 #
-# Copy to <config_dir>/anatomy/model_labels.yaml. Unlike the source registry
-# this is project-wide by construction: the whole point is that every subject
-# lands on the same tags regardless of which scheme its mesh arrived in.
+# `bivbuilder config init` seeds this to <config_dir>/anatomy/model_labels.yaml.
+# Unlike the source registry this is project-wide by construction: the whole
+# point is that every subject lands on the same tags regardless of which scheme
+# its mesh arrived in.
 #
 # LabelMapper pairs this against mesh_labels.yaml BY NAME, so these names must
 # match the source registry's exactly. A name here that is absent from the

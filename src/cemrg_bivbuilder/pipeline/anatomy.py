@@ -8,6 +8,9 @@
   (optional, but recommended in practice; the mesh step prefers it).
 - ``mesh`` — segmentation -> ``.inr`` -> meshtools3d tet mesh, then a
   ``meshtool convert`` to VTK.
+- ``model`` — the biv tet mesh post-processed into a myocardium-only model:
+  extract by element tag, simplify the tag topology, relabel onto a
+  project-wide target scheme.
 
 Scientific logic stays in CardioForm / ``pycemrg-image-analysis`` / segtools;
 this module is I/O, command construction, path wiring, sequencing. The heavy
@@ -29,6 +32,7 @@ from pycemrg.system import CommandRunner
 from cemrg_bivbuilder.subject import (
     AnatomyParams,
     MeshParams,
+    ModelParams,
     SmoothParams,
     Subject,
     create_workspace,
@@ -792,3 +796,201 @@ def mesh(subj: Subject, params: MeshParams,
         out = build_mesh(subj, params, overrides=overrides,
                          output_name=output_name, force=force)
     return out
+
+
+# --------------------------------------------------------------------- #
+# model — biv tet mesh -> myocardium-only model                          #
+# --------------------------------------------------------------------- #
+# Element tags are NOT stable across subjects. Half a cohort carries the native
+# scheme that `refine`'s labels.yaml fed in (1:2:3:103:201:202:203:204); half
+# comes out compacted to 1..8, because segsmooth renumbers the sorted label set
+# positionally. So the mapping from tag to structure is not a constant in this
+# module -- it is a per-subject registry the user owns, resolved below.
+_MYOCARDIUM_GROUP = "MYOCARDIUM"
+
+
+def scan_mesh_tags(subj: Subject) -> dict[int, int]:
+    """Count elements per tag in the biv mesh (last column of ``.elem``).
+
+    A full scan of a large text file, but it is the only way to know which tag
+    scheme this subject's mesh is in, and knowing that is what stops a run
+    silently producing an empty myocardium.
+    """
+    elem_path = subj.paths.heart_mesh_base.with_suffix(".elem")
+    counts: dict[int, int] = {}
+    with elem_path.open() as handle:
+        next(handle)  # first line is the element count, not an element
+        for line in handle:
+            parts = line.split()
+            if parts:
+                tag = int(parts[-1])
+                counts[tag] = counts.get(tag, 0) + 1
+    return dict(sorted(counts.items()))
+
+
+def resolve_mesh_registry(subj: Subject) -> Path | None:
+    """Which *source* tag registry applies — subject override beats project.
+
+    Same precedence, and the same reason, as ``labels.resolve_label_registry``:
+    the scheme varies per subject and a shared file cannot express that.
+    Returns None when neither exists, so callers that only report (``labels
+    mesh``) can say so instead of raising.
+    """
+    if subj.paths.mesh_labels_subject.exists():
+        return subj.paths.mesh_labels_subject
+    if subj.paths.mesh_labels_project.exists():
+        return subj.paths.mesh_labels_project
+    return None
+
+
+def require_mesh_registry(subj: Subject) -> Path:
+    """``resolve_mesh_registry`` for callers that cannot proceed without one."""
+    found = resolve_mesh_registry(subj)
+    if found is None:
+        raise FileNotFoundError(
+            f"No source tag registry. Expected a per-subject override at "
+            f"{subj.paths.mesh_labels_subject}, or a project default at "
+            f"{subj.paths.mesh_labels_project}. Run `bivbuilder config init` "
+            f"to seed the project default."
+        )
+    scope = ("subject override"
+             if found == subj.paths.mesh_labels_subject else "project default")
+    logger.info("Source tag registry (%s): %s", scope, found)
+    return found
+
+
+def require_model_registry(subj: Subject) -> Path:
+    """The *target* registry: project-wide by construction.
+
+    No per-subject scope here on purpose — the whole point of the target scheme
+    is that every subject lands on the same tags whichever scheme its mesh
+    arrived in.
+    """
+    target = subj.paths.model_labels_project
+    if not target.exists():
+        raise FileNotFoundError(
+            f"No target tag registry at {target}. Run `bivbuilder config init` "
+            f"to seed it from the shipped template."
+        )
+    logger.info("Target tag registry: %s", target)
+    return target
+
+
+def _guard_tags_present(subj: Subject, myocardium_tags: list[int],
+                        source_registry: Path) -> None:
+    """Fail loudly when the registry claims tags the mesh does not have.
+
+    Without this the run "succeeds": meshtool extracts nothing for a missing
+    tag, and an empty-ish myocardium appears several minutes later. The whole
+    dual-scheme problem is survivable only because this check names the fix.
+    """
+    present = set(scan_mesh_tags(subj))
+    missing = [tag for tag in myocardium_tags if tag not in present]
+    if not missing:
+        return
+    raise ValueError(
+        f"{source_registry.name} says {_MYOCARDIUM_GROUP} is {myocardium_tags}, "
+        f"but the mesh has no tag {missing}.\n"
+        f"  mesh tags: {sorted(present)}\n"
+        f"  mesh:      {subj.paths.heart_mesh_base}.elem\n"
+        f"  registry:  {source_registry}\n"
+        f"If those tags look compacted to 1..N, write the compacted registry "
+        f"for this subject with `bivbuilder labels mesh-override --compacted "
+        f"-p {subj.patient_id}`, then re-run."
+    )
+
+
+def model(subj: Subject, params: ModelParams,
+          output_name: str | None = None,
+          force: bool = False) -> Path:
+    """Post-process the biv mesh into a myocardium model. Returns its basename.
+
+    Extract the myocardial elements by tag, optionally simplify the tag
+    topology, relabel onto the target scheme, convert to VTK — all of it
+    ``RefinementLogic``'s work; this function resolves the registries, guards
+    the tags, and wires the paths. Idempotent on the output mesh.
+    """
+    from pycemrg.data import LabelManager, LabelMapper
+    from pycemrg_model_creation.logic import (
+        RefinementLogic,
+        RefinementPathBuilder,
+    )
+    from pycemrg_model_creation.meshpaths import CarpMesh
+
+    from cemrg_bivbuilder.pipeline.meshtool import (
+        build_meshtool_wrapper,
+        standalones_root,
+    )
+
+    mesh_base = subj.paths.heart_mesh_base
+    # meshtool takes the basename; the .pts is the cheapest existence proxy.
+    if not mesh_base.with_suffix(".pts").exists():
+        raise FileNotFoundError(
+            f"No biv mesh at {mesh_base}.*. Run `bivbuilder-anatomy mesh -p "
+            f"{subj.patient_id}` first."
+        )
+
+    source_registry = require_mesh_registry(subj)
+    target_registry = require_model_registry(subj)
+    source = LabelManager(source_registry)
+    target = LabelManager(target_registry)
+
+    myocardium_tags = source.get_values_from_names([_MYOCARDIUM_GROUP])
+    tag_mapping = LabelMapper(
+        source=source, target=target
+    ).get_source_to_target_mapping()
+
+    logger.info("%s tags to extract: %s", _MYOCARDIUM_GROUP, myocardium_tags)
+    logger.info("Tag remap (source -> target): %s", tag_mapping)
+    if not tag_mapping:
+        # Not fatal: it means source and target already agree. Worth saying,
+        # because the usual cause is a name mismatch between the two files,
+        # which LabelMapper ignores silently.
+        logger.warning(
+            "Empty tag mapping -- no label name has a differing value in both "
+            "registries. Tags will pass through unchanged. Check the names in "
+            "%s match %s.", source_registry.name, target_registry.name,
+        )
+
+    _guard_tags_present(subj, myocardium_tags, source_registry)
+
+    # Building the contract touches no disk, so it is safe before the
+    # idempotency check. RefinementPathBuilder hangs `refined/` and `tmp/` off
+    # the root it is given, which is why model_dir is a root, not the output.
+    builder = RefinementPathBuilder(output_dir=subj.paths.model_dir)
+    paths = builder.build_postprocessing_paths(
+        input_mesh_base=CarpMesh(mesh_base),
+        refined_mesh_basename=output_name or subj.paths.myo_mesh_base.name,
+    )
+
+    if paths.output_mesh_base.pts.exists() and not force:
+        logger.info("model skip: %s exists (use --force).",
+                    paths.output_mesh_base.pts.name)
+        return Path(str(paths.output_mesh_base))
+
+    meshtool = build_meshtool_wrapper(subj, logger, need_standalones=True)
+    if params.simplify and not meshtool.is_simplify_topology_available:
+        # The library would warn and carry on unsimplified. Refuse instead: a
+        # silently-unsimplified mesh is indistinguishable from a simplified one
+        # on disk, and the difference matters downstream.
+        raise FileNotFoundError(
+            f"Topology simplification requested but "
+            f"{standalones_root(subj)}/standalones/simplify_tag_topology is "
+            f"not available. Point meshtool_dir at the meshtool install root, "
+            f"or set `model.simplify: false` (or pass --no-simplify) to accept "
+            f"an unsimplified mesh."
+        )
+
+    logger.info("Source mesh: %s", mesh_base)
+    logger.info("Output root: %s", subj.paths.model_dir)
+    logger.info("Simplify tag topology: %s", params.simplify)
+    RefinementLogic(meshtool_wrapper=meshtool).run_myocardium_postprocessing(
+        paths=paths,
+        myocardium_tags=myocardium_tags,
+        tag_mapping=tag_mapping,
+        simplify=params.simplify,
+    )
+
+    logger.info("model done: %s.{pts,elem,lon,vtk}", paths.output_mesh_base)
+    logger.info("intermediate kept at: %s", paths.tmp_dir)
+    return Path(str(paths.output_mesh_base))

@@ -27,6 +27,7 @@ from cemrg_bivbuilder.config import (
 )
 from cemrg_bivbuilder.subject import create_workspace
 from cemrg_bivbuilder import registry
+from cemrg_bivbuilder.pipeline import anatomy as anatomy_pipeline
 from cemrg_bivbuilder.pipeline import labels as labels_lib
 
 
@@ -61,55 +62,49 @@ def _inject_scalar(text: str, key: str, value) -> str:
     return new_text if n else text
 
 
-_ANATOMY_LABELS_FILE = "anatomy_labels.yaml"
-_ANATOMY_LABELS_TEMPLATE = "anatomy_labels.example.yaml"
+# Hand-authored project config files: the ones that cannot be generated, so
+# `config init` seeds them from the templates shipped in the repo's config/.
+# (target filename, template filename, one-line note) — the note is what the
+# user sees, and it is the only thing that differs between them.
+_SEEDED_TEMPLATES = {
+    "anatomy_labels.yaml": (
+        "anatomy_labels.example.yaml",
+        "CardioForm 0.3.0 labels; edit if yours differ",
+    ),
+    "mesh_labels.yaml": (
+        "mesh_labels.example.yaml",
+        "native mesh tag scheme; per-subject override when compacted",
+    ),
+    "model_labels.yaml": (
+        "model_labels.example.yaml",
+        "target tag scheme for the myocardium model",
+    ),
+    "lge_models.yaml": (
+        "lge_models.example.yaml",
+        "VentriScar weights manifest",
+    ),
+}
 
 
-def _seed_anatomy_labels(anatomy_config_dir: Path) -> None:
-    """Seed the project's CardioForm label registry from the shipped template.
+def _seed_template(target: Path) -> None:
+    """Copy a shipped template to ``target``, never clobbering what is there.
 
-    This is the one anatomy-config file that cannot be auto-generated (the rest
-    of the bundle is scaffolded by ImageAnalysisScaffolder), so shipping a
-    version-pinned default is what removes the hand-authoring step. Never
-    clobbers: the registry is edited when a CardioForm version changes labels.
+    Never clobbers on purpose: every file seeded this way holds hand-set facts
+    (a corrected label integer, a local weights path) that a re-run of an
+    idempotent `config init` must not undo.
     """
-    target = anatomy_config_dir / _ANATOMY_LABELS_FILE
+    template_name, note = _SEEDED_TEMPLATES[target.name]
     if target.exists():
-        click.echo(f"  anatomy_labels.yaml exists, keeping it: {target}")
+        click.echo(f"  {target.name} exists, keeping it: {target}")
         return
-    template = repo_template(_ANATOMY_LABELS_TEMPLATE)
+    template = repo_template(template_name)
     if template is None:
-        click.echo(f"  anatomy_labels.yaml NOT seeded (no template found); "
-                   f"copy config/{_ANATOMY_LABELS_TEMPLATE} to {target}")
+        click.echo(f"  {target.name} NOT seeded (no template found); "
+                   f"copy config/{template_name} to {target}")
         return
-    anatomy_config_dir.mkdir(parents=True, exist_ok=True)
+    target.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(template, target)
-    click.echo(f"  Wrote {target}   (CardioForm 0.3.0 labels; edit if yours differ)")
-
-
-_LGE_MODELS_FILE = "lge_models.yaml"
-_LGE_MODELS_TEMPLATE = "lge_models.example.yaml"
-
-
-def _seed_lge_models(lge_config_dir: Path) -> None:
-    """Seed the VentriScar asset manifest from the shipped template.
-
-    The manifest holds the weights URL and its SHA256, so it is data the asset
-    manager needs before the first `scar segment` run. Never clobbers: a local
-    checkout may have switched the `local_dev` entry to real local weights.
-    """
-    target = lge_config_dir / _LGE_MODELS_FILE
-    if target.exists():
-        click.echo(f"  lge_models.yaml exists, keeping it: {target}")
-        return
-    template = repo_template(_LGE_MODELS_TEMPLATE)
-    if template is None:
-        click.echo(f"  lge_models.yaml NOT seeded (no template found); "
-                   f"copy config/{_LGE_MODELS_TEMPLATE} to {target}")
-        return
-    lge_config_dir.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(template, target)
-    click.echo(f"  Wrote {target}   (VentriScar weights manifest)")
+    click.echo(f"  Wrote {target}   ({note})")
 
 
 @config.command("init")
@@ -157,8 +152,10 @@ def config_init(root, output, patient_id, data_root, force) -> None:
     # Subject keeps the layout logic in one place.
     probe = load_subject(patient_id=patient_id or "_", config_path=target,
                          require_exists=False)
-    _seed_anatomy_labels(probe.paths.anatomy_config_dir)
-    _seed_lge_models(probe.paths.lge_config_dir)
+    _seed_template(probe.paths.anatomy_labels_project)
+    _seed_template(probe.paths.mesh_labels_project)
+    _seed_template(probe.paths.model_labels_project)
+    _seed_template(probe.paths.lge_models_manifest)
 
     if patient_id is None:
         return
@@ -334,6 +331,7 @@ def status(root, config_path, patient_id, data_root) -> None:
             ("refined seg", p.seg_anatomy_refined),
             ("smooth seg", p.seg_anatomy_smooth),
             ("biv mesh (.pts)", p.heart_mesh_base.with_suffix(".pts")),
+            ("myo model (.pts)", p.myo_mesh_base.with_suffix(".pts")),
         ]),
         ("scar", [
             ("cvi42wsx dir", p.contours_dir),
@@ -440,10 +438,98 @@ def labels_refined(config_path, root, patient_id, data_root) -> None:
 @labels.command("mesh")
 @_labels_common
 def labels_mesh(config_path, root, patient_id, data_root) -> None:
-    """Mesh element tags (lands with the native meshing step, Phase D)."""
-    raise click.ClickException(
-        "mesh label inspection lands with the meshing step (Phase D)."
-    )
+    """Biv mesh element tags: actual counts vs the applicable tag registry.
+
+    The tags are NOT stable across subjects — segsmooth renumbers the sorted
+    label set positionally, so some meshes arrive compacted to 1..N instead of
+    carrying the native values. This is how you tell which one you have before
+    `anatomy model` extracts by tag.
+    """
+    subj = load_subject_cli(config_override=config_path, root=root,
+                            patient_id=patient_id, data_root_override=data_root)
+    elem = subj.paths.heart_mesh_base.with_suffix(".elem")
+    if not elem.exists():
+        raise click.ClickException(
+            f"No biv mesh at {elem}. Run `bivbuilder-anatomy mesh -p "
+            f"{subj.patient_id}` first."
+        )
+
+    expected = anatomy_pipeline.resolve_mesh_registry(subj)
+    if expected is None:
+        click.echo(f"# registry: none found "
+                   f"({subj.paths.mesh_labels_project} | "
+                   f"{subj.paths.mesh_labels_subject})")
+        scheme: dict[str, int] = {}
+    else:
+        scope = ("subject override"
+                 if expected == subj.paths.mesh_labels_subject
+                 else "project default")
+        click.echo(f"# registry: {expected}   [{scope}]")
+        scheme = labels_lib.expected_scheme(expected)
+
+    click.echo(f"mesh: {elem}")
+    click.echo("  actual tags (tag: elements):")
+    # Scanning the .elem is the slow part; the report is the same shape as
+    # `labels segmentation`, so read the two side by side.
+    by_value = {value: name for name, value in scheme.items()}
+    counts = anatomy_pipeline.scan_mesh_tags(subj)
+    for tag, count in counts.items():
+        name = by_value.get(tag, "-- not in registry --")
+        click.echo(f"    {tag:>4}: {count:>12,}  {name}")
+
+    absent = [f"{n} ({v})" for n, v in sorted(scheme.items(), key=lambda kv: kv[1])
+              if v not in counts]
+    if absent:
+        click.echo("  in registry but not in mesh: " + ", ".join(absent))
+        click.echo("  If the tags above look compacted to 1..N, run "
+                   "`bivbuilder labels mesh-override --compacted "
+                   f"-p {subj.patient_id}`.")
+
+
+@labels.command("mesh-override")
+@_labels_common
+@click.option("--compacted", is_flag=True,
+              help="Seed the compacted 1..N scheme instead of copying the "
+                   "project default.")
+@click.option("-f", "--force", is_flag=True,
+              help="Overwrite an existing subject override.")
+def labels_mesh_override(config_path, root, patient_id, data_root,
+                         compacted, force) -> None:
+    """Create this subject's mesh_labels.yaml override, ready to edit.
+
+    Two starting points, because there are two schemes in the wild: the project
+    default (native tags) or, with --compacted, the 1..N scheme segsmooth
+    produces. Check the result against `bivbuilder labels mesh -p <id>` before
+    running `anatomy model` — the integers here are what selects the elements
+    to extract.
+    """
+    subj = load_subject_cli(config_override=config_path, root=root,
+                            patient_id=patient_id, data_root_override=data_root)
+    target = subj.paths.mesh_labels_subject
+    if target.exists() and not force:
+        raise click.ClickException(
+            f"{target} exists; edit it, or pass --force to reset it."
+        )
+    if compacted:
+        source = repo_template("mesh_labels_compacted.example.yaml")
+        if source is None:
+            raise click.ClickException(
+                "No compacted template found; copy "
+                "config/mesh_labels_compacted.example.yaml to " + str(target)
+            )
+    else:
+        source = subj.paths.mesh_labels_project
+        if not source.exists():
+            raise click.ClickException(
+                f"No project registry to copy from: {source}. "
+                f"Run `bivbuilder config init --root <root>` first, or pass "
+                f"--compacted."
+            )
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(source, target)
+    click.echo(f"Wrote {target}")
+    click.echo(f"Check it against `bivbuilder labels mesh -p {subj.patient_id}`, "
+               f"then run `bivbuilder-anatomy model -p {subj.patient_id}`.")
 
 
 if __name__ == "__main__":
