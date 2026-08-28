@@ -223,8 +223,9 @@ def load_subject(patient_id: str | None = None,
             overrides[key] = merged[key]
     if "reorder_stack" in overrides:
         overrides["reorder_stack"] = _validate_reorder_stack(overrides["reorder_stack"])
-    if "flip_sax" in overrides:
-        overrides["flip_sax"] = bool(overrides["flip_sax"])
+    for key in ("flip_sax", "flip_lge"):
+        if key in overrides:
+            overrides[key] = bool(overrides[key])
 
     subject = Subject(
         patient_id=pid,

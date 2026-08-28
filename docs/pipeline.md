@@ -98,6 +98,9 @@ bivbuilder labels segmentation --root ./data -p <patient>
   the `cine_*_name` config keys.
 - **`flip_sax`.** If your SAX stack is upside-down, set `flip_sax: true`;
   `segment` feeds CardioForm an axis-flipped copy (your input is left intact).
+- **`flip_lge`.** The same knob for the scar arm: `scar segment` feeds
+  VentriScar an axis-flipped copy of the LGE volume, and its segmentation then
+  lives in that flipped frame.
 - **Docker.** `segment` mounts `subject_dir` at `/data` and runs as your uid:gid.
 
 ## Status (what's wired)

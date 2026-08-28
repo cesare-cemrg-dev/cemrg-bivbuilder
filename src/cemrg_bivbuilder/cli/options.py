@@ -89,6 +89,7 @@ def print_resolved(subj: Subject) -> None:
     click.echo(f"# resolved data_root:   {subj.data_root}")
     click.echo(f"# resolved subject_dir: {subj.paths.subject_dir}")
     click.echo(f"# effective flip_sax:   {subj.flip_sax}")
+    click.echo(f"# effective flip_lge:   {subj.flip_lge}")
     click.echo("")
 
 

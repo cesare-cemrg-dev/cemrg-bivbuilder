@@ -175,6 +175,7 @@ class Subject:
     data_root: Path
     config_file: Path                  # provenance: which config.yaml built this
     flip_sax: bool = False                 # SAX stack is upside-down 
+    flip_lge: bool = False                 # LGE stack is upside-down
 
     # Runner / system config (transitional). Both optional; only script 5
     # needs a meshtool, and it fails loudly there if neither is set.

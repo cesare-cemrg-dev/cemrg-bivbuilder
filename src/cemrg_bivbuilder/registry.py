@@ -124,6 +124,7 @@ _ANATOMY_MODEL: list[ConfigKey] = [
 # threshold knobs apply here. The image tag is deliberately unpinned: it is a
 # golden image, and the model is versioned through lge_models.yaml instead.
 _SCAR_SEGMENT: list[ConfigKey] = [
+    ConfigKey("flip_lge", False, "LGE upside-down; flip axis 2", scope="subject"),
     ConfigKey("lge_dirname", "lge", "LGE subdir under <subject>/ (drop zone)"),
     ConfigKey("lge_config_dirname", "lge", "LGE config subdir under config/"),
     ConfigKey("lge.docker_image", "cemrg/ventriscar:latest", "VentriScar image"),

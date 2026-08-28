@@ -22,6 +22,8 @@ from pathlib import Path
 from pycemrg.assets import AssetManager
 from pycemrg.system import CommandRunner
 
+from cemrg_bivbuilder.core import flip_content
+from cemrg_bivbuilder.io import load_nib_image, save_nib_image
 from cemrg_bivbuilder.subject import LgeParams, Subject, create_workspace
 
 logger = logging.getLogger("lge")
@@ -72,12 +74,42 @@ def resolve_model_dir(subj: Subject, params: LgeParams) -> Path:
     return model_dir
 
 
+def _flipped_lge_path(subj: Subject) -> Path:
+    """Derived path for the axis-flipped LGE (leaves the user's drop intact)."""
+    name = subj.paths.lge_volume.name
+    if name.endswith(".nii.gz"):
+        stem = name[: -len(".nii.gz")]
+        return subj.paths.lge_dir / f"{stem}_flipped.nii.gz"
+    return subj.paths.lge_dir / f"{subj.paths.lge_volume.stem}_flipped.nii.gz"
+
+
+def _resolve_lge_input(subj: Subject) -> Path:
+    """Return the LGE path to feed VentriScar.
+
+    When ``flip_lge`` is set, write an axis-2-flipped *copy* to a derived path
+    and feed that. Axis 2 is the slice axis on every subject seen so far
+    (in-plane 0.55-1.56 mm against 8-12 mm through-plane). Regenerated each
+    call, so a ``--force`` re-run cannot double-flip.
+    """
+    if not subj.flip_lge:
+        return subj.paths.lge_volume
+    flipped_path = _flipped_lge_path(subj)
+    logger.info("flip_lge set: writing axis-flipped LGE to %s", flipped_path.name)
+    flipped = flip_content(load_nib_image(subj.paths.lge_volume), axis=2)
+    save_nib_image(flipped, flipped_path, force=True)
+    return flipped_path
+
+
 def segment(subj: Subject, params: LgeParams, force: bool = False,
             runner: CommandRunner | None = None) -> Path:
     """Run VentriScar on ``lge_volume``, writing ``lge_scar_seg``.
 
     Idempotent on its output (skips if present unless ``force``). Returns the
     output path.
+
+    Under ``flip_lge`` the segmentation comes out in the flipped frame, so it
+    no longer matches the user-dropped ``lge_volume``; anything pairing the two
+    (``register``) must read the flipped copy instead.
     """
     # Must run before the docker call: Docker creates a missing bind-mount
     # source itself, as a directory owned by root, which then blocks every
@@ -88,12 +120,15 @@ def segment(subj: Subject, params: LgeParams, force: bool = False,
         logger.info("segment skip: %s exists (use --force to re-run).", out.name)
         return out
 
-    lge_input = subj.paths.lge_volume
-    if not lge_input.exists():
+    # The existence check stays on the user-dropped volume: that is what must
+    # be present, whether or not a flipped copy is what gets fed in.
+    if not subj.paths.lge_volume.exists():
         raise FileNotFoundError(
             "Missing LGE volume for VentriScar; drop it into "
-            f"{subj.paths.lge_dir}/ as {lge_input.name}:\n  {lge_input}"
+            f"{subj.paths.lge_dir}/ as {subj.paths.lge_volume.name}:"
+            f"\n  {subj.paths.lge_volume}"
         )
+    lge_input = _resolve_lge_input(subj)
 
     model_dir = resolve_model_dir(subj, params)
 
