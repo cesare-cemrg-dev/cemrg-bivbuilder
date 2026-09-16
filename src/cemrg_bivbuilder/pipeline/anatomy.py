@@ -10,9 +10,11 @@
   ``meshtool convert`` to VTK.
 - ``frame`` — recover the world frame that segsmooth and the INR format drop,
   writing the mesh -> world transform and verifying it against the refined seg.
-- ``model`` — the biv tet mesh post-processed into a myocardium-only model:
-  extract by element tag, simplify the tag topology, relabel onto a
-  project-wide target scheme.
+- ``model`` — the biv tet mesh post-processed into a myocardium + valve-plane
+  model: extract by element tag, simplify the tag topology, relabel onto a
+  project-wide target scheme. The valves are in the extracted set because the
+  surface extraction downstream defines the ventricular base as the
+  myocardium/valve interface.
 
 Scientific logic stays in CardioForm / ``pycemrg-image-analysis`` / segtools;
 this module is I/O, command construction, path wiring, sequencing. The heavy
@@ -1274,6 +1276,13 @@ def frame(subj: Subject, force: bool = False, check: bool = True,
 # module -- it is a per-subject registry the user owns, resolved below.
 _MYOCARDIUM_GROUP = "MYOCARDIUM"
 
+# What `model` extracts: the myocardium AND the valve planes. The valves are in
+# the set because the downstream surface extraction defines the ventricular base
+# as the myocardium/valve interface -- a mesh with no valve elements yields no
+# base surface and nothing raises. `_MYOCARDIUM_GROUP` stays the fallback for
+# registries written before this group existed.
+_MODEL_GROUP = "MODEL"
+
 
 def scan_mesh_tags(subj: Subject) -> dict[int, int]:
     """Count elements per tag in the biv mesh (last column of ``.elem``).
@@ -1342,8 +1351,8 @@ def require_model_registry(subj: Subject) -> Path:
     return target
 
 
-def _guard_tags_present(subj: Subject, myocardium_tags: list[int],
-                        source_registry: Path) -> None:
+def _guard_tags_present(subj: Subject, extract_tags: list[int],
+                        source_registry: Path, group: str) -> None:
     """Fail loudly when the registry claims tags the mesh does not have.
 
     Without this the run "succeeds": meshtool extracts nothing for a missing
@@ -1351,11 +1360,11 @@ def _guard_tags_present(subj: Subject, myocardium_tags: list[int],
     dual-scheme problem is survivable only because this check names the fix.
     """
     present = set(scan_mesh_tags(subj))
-    missing = [tag for tag in myocardium_tags if tag not in present]
+    missing = [tag for tag in extract_tags if tag not in present]
     if not missing:
         return
     raise ValueError(
-        f"{source_registry.name} says {_MYOCARDIUM_GROUP} is {myocardium_tags}, "
+        f"{source_registry.name} says {group} is {extract_tags}, "
         f"but the mesh has no tag {missing}.\n"
         f"  mesh tags: {sorted(present)}\n"
         f"  mesh:      {subj.paths.heart_mesh_base}.elem\n"
@@ -1366,13 +1375,34 @@ def _guard_tags_present(subj: Subject, myocardium_tags: list[int],
     )
 
 
+def _resolve_extract_group(source, source_registry: Path) -> tuple[str, list[int]]:
+    """Which group `model` extracts, and its tags in the source scheme.
+
+    ``MODEL`` (myocardium + valve planes) when the registry has it, else
+    ``MYOCARDIUM`` (myocardium alone). The fallback is not cosmetic: every
+    per-subject override already written by `bivbuilder labels mesh-override`
+    predates `MODEL`, and refusing those would break subjects that ran fine.
+    """
+    try:
+        return _MODEL_GROUP, source.get_values_from_names([_MODEL_GROUP])
+    except KeyError:
+        logger.warning(
+            "%s has no `%s` group; falling back to `%s`. The model will carry "
+            "no valve planes, so the surface extraction downstream will find "
+            "no ventricular base -- and will not say so. Add `%s: [LV_myo, "
+            "RV_myo, MV, TV, AV, PV]` to that file's `groups:`.",
+            source_registry.name, _MODEL_GROUP, _MYOCARDIUM_GROUP, _MODEL_GROUP,
+        )
+        return _MYOCARDIUM_GROUP, source.get_values_from_names([_MYOCARDIUM_GROUP])
+
+
 def model(subj: Subject, params: ModelParams,
           output_name: str | None = None,
           force: bool = False) -> Path:
-    """Post-process the biv mesh into a myocardium model. Returns its basename.
+    """Post-process the biv mesh into a myo + valve model. Returns its basename.
 
-    Extract the myocardial elements by tag, optionally simplify the tag
-    topology, relabel onto the target scheme, convert to VTK — all of it
+    Extract the elements of the ``MODEL`` group by tag, optionally simplify the
+    tag topology, relabel onto the target scheme, convert to VTK — all of it
     ``RefinementLogic``'s work; this function resolves the registries, guards
     the tags, and wires the paths. Idempotent on the output mesh.
     """
@@ -1401,12 +1431,12 @@ def model(subj: Subject, params: ModelParams,
     source = LabelManager(source_registry)
     target = LabelManager(target_registry)
 
-    myocardium_tags = source.get_values_from_names([_MYOCARDIUM_GROUP])
+    group, extract_tags = _resolve_extract_group(source, source_registry)
     tag_mapping = LabelMapper(
         source=source, target=target
     ).get_source_to_target_mapping()
 
-    logger.info("%s tags to extract: %s", _MYOCARDIUM_GROUP, myocardium_tags)
+    logger.info("%s tags to extract: %s", group, extract_tags)
     logger.info("Tag remap (source -> target): %s", tag_mapping)
     if not tag_mapping:
         # Not fatal: it means source and target already agree. Worth saying,
@@ -1418,7 +1448,7 @@ def model(subj: Subject, params: ModelParams,
             "%s match %s.", source_registry.name, target_registry.name,
         )
 
-    _guard_tags_present(subj, myocardium_tags, source_registry)
+    _guard_tags_present(subj, extract_tags, source_registry, group)
 
     # Building the contract touches no disk, so it is safe before the
     # idempotency check. RefinementPathBuilder hangs `refined/` and `tmp/` off
@@ -1452,7 +1482,7 @@ def model(subj: Subject, params: ModelParams,
     logger.info("Simplify tag topology: %s", params.simplify)
     RefinementLogic(meshtool_wrapper=meshtool).run_myocardium_postprocessing(
         paths=paths,
-        myocardium_tags=myocardium_tags,
+        myocardium_tags=extract_tags,
         tag_mapping=tag_mapping,
         simplify=params.simplify,
     )

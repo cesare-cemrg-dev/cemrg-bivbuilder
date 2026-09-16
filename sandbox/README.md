@@ -38,6 +38,39 @@ binaries come from config (`m3d_dir` for meshtools3d, `meshtool_dir` /
 `carp_install_dir` for meshtool) instead of required flags, and `out_vtk=0` is
 the default rather than something you pass every run.
 
+`uvc_fibres.py` is the newest and is *not* promoted: it takes
+`bivbuilder-anatomy model`'s output and adds Universal Ventricular Coordinates
+and rule-based fibres, in four supervised modes.
+
+```bash
+python sandbox/uvc_fibres.py surfaces -r $ROOT_DIR -p $PATIENTID
+python sandbox/uvc_fibres.py biv      -r $ROOT_DIR -p $PATIENTID   # alias: biv_submesh
+python sandbox/uvc_fibres.py uvc      -r $ROOT_DIR -p $PATIENTID
+python sandbox/uvc_fibres.py fibres   -r $ROOT_DIR -p $PATIENTID
+```
+
+Modes, not one run, because each stage can fail or want inspecting on its own;
+each checks its inputs and names the mode that produces them. Everything lands
+under `<anatomy>/model/uvc/`. It needs a CARPentry install (`carp_install_dir`)
+for `mguvc` and `GlRuleFibers`, and a model mesh that carries the **valve
+planes** — see `.claude/surface_uvc_tutorial.md` and
+`.claude/fibre_generation_tutorial.md`.
+
+`audit_labels.py` sweeps the cohort's refined segmentations and writes a CSV
+of what each subject is missing, ranked by whether it actually blocks anything.
+
+```bash
+python sandbox/audit_labels.py -r $ROOT_DIR -o labels_audit.csv   # whole cohort
+python sandbox/audit_labels.py -r $ROOT_DIR -p $PATIENTID         # one, to stdout
+```
+
+`bivbuilder labels refined` answers one subject at a time and lists every
+absence the same way. Most are not work: `labels.yaml` declares thirteen labels
+and `mesh_labels.yaml` carries eight, so LA_BP, RA_BP, Ao_BP, PArt_BP and
+Ao_wall never reach the biv mesh at all. The audit sorts absences into CRITICAL
+(the `MODEL` group — blocks `anatomy model` and `uvc_fibres`), MESH and INFO,
+reading the tiers off the registries rather than hard-coding them.
+
 In the anatomy arm, `smooth` is optional but **recommended in practice**
 (near-compulsory for a usable mesh):
 `segment -> refine -> smooth -> mesh -> model`.

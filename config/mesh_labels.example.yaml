@@ -32,7 +32,14 @@ labels:
   AV: 203
   PV: 204
 
-# `MYOCARDIUM` is what gets extracted. Narrow it to [LV_myo] for an LV-only
-# submesh; the rest of the pipeline needs no other change.
+# `MODEL` is what `anatomy model` extracts. It carries the valve planes as well
+# as the myocardium, because the downstream surface extraction defines the
+# ventricular base as the myocardium/valve interface -- with no valve elements
+# there is no base surface, and nothing raises. Narrow it to [LV_myo, MV, AV]
+# for an LV-only submesh; the rest of the pipeline needs no other change.
+#
+# `MYOCARDIUM` is the myocardium alone. It is what `model` used to extract and
+# is kept as the fallback for registries written before `MODEL` existed.
 groups:
   MYOCARDIUM: [LV_myo, RV_myo]
+  MODEL: [LV_myo, RV_myo, MV, TV, AV, PV]

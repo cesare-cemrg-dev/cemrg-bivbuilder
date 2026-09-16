@@ -5,7 +5,7 @@
   smooth   resample + segsmooth the refined seg (optional, recommended).
   mesh     .inr -> meshtools3d native biv tet mesh -> VTK via meshtool.
   frame    recover + verify the mesh -> world transform (segsmooth drops it).
-  model    biv tet mesh -> myocardium-only model (extract, simplify, relabel).
+  model    biv tet mesh -> myo + valve model (extract, simplify, relabel).
 """
 from __future__ import annotations
 
@@ -154,12 +154,17 @@ def frame(root, config_path, patient_id, data_root, print_config,
 def model(root, config_path, patient_id, data_root, print_config,
           output_name, no_simplify, list_tags, init_subject_labels,
           force) -> None:
-    """Post-process the biv tet mesh into a myocardium-only model.
+    """Post-process the biv tet mesh into a myocardium + valve-plane model.
 
-    Extracts the myocardial elements by tag, simplifies the tag topology and
-    relabels them onto the project-wide target scheme. Reads two element-tag
-    registries: mesh_labels.yaml (what the tags mean now — per-subject
-    override wins) and model_labels.yaml (what they should be).
+    Extracts the `MODEL` group by tag, simplifies the tag topology and relabels
+    onto the project-wide target scheme. Reads two element-tag registries:
+    mesh_labels.yaml (what the tags mean now — per-subject override wins) and
+    model_labels.yaml (what they should be).
+
+    `MODEL` is myocardium plus the valve planes. The valves are there for the
+    surface extraction downstream, which defines the ventricular base as the
+    myocardium/valve interface and silently produces nothing without them. A
+    registry with no `MODEL` group falls back to `MYOCARDIUM` and warns.
     """
     # The two moved flags are kept as signposts, not aliases: they used to be
     # this mode's own switches in the sandbox script, and a bare "no such

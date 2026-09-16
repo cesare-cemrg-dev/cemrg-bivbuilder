@@ -13,6 +13,28 @@
 labels:
   LV_myo: 1
   RV_myo: 2
+  MV: 3
+  TV: 4
+  AV: 5
+  PV: 6
 
 groups:
+  # `MODEL` is the set `anatomy model` extracts: myocardium plus the valve
+  # planes. The valves are here because the downstream surface extraction
+  # defines the ventricular base as the myocardium/valve interface, and a mesh
+  # with no valve elements yields no base surface without raising.
+  # `MYOCARDIUM` is kept as the myocardium alone -- what `model` used to
+  # extract, and the fallback for registries written before `MODEL` existed.
   MYOCARDIUM: [LV_myo, RV_myo]
+  MODEL: [LV_myo, RV_myo, MV, TV, AV, PV]
+
+  # Aliases for `SurfaceLogic`, which asks its LabelManager for LV/RV/MV/TV/AV/PV
+  # (the base surface) and RV/RA/PArt (the septum exclusion) -- and raises
+  # KeyError on any name it cannot resolve. RA and PArt do not exist in a
+  # biventricular mesh; an empty group resolves to no tags, so nothing extra is
+  # subtracted. `LabelMapper` pairs the two registries over `labels` only, so
+  # these groups cannot collide with the source->target name mapping.
+  LV: [LV_myo]
+  RV: [RV_myo]
+  RA: []
+  PArt: []
