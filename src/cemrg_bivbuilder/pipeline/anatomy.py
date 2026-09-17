@@ -56,7 +56,7 @@ _TARGET_LABELS_FILE = "labels.yaml"
 _PARAMETERS_FILE = "parameters.json"
 
 
-def _flipped_sax_path(subj: Subject) -> Path:
+def flipped_sax_path(subj: Subject) -> Path:
     """Derived path for the axis-flipped SAX (leaves the user's input intact)."""
     name = subj.paths.cine_sax.name
     if name.endswith(".nii.gz"):
@@ -74,7 +74,7 @@ def _resolve_sax_input(subj: Subject) -> Path:
     """
     if not subj.flip_sax:
         return subj.paths.cine_sax
-    flipped_path = _flipped_sax_path(subj)
+    flipped_path = flipped_sax_path(subj)
     logger.info("flip_sax set: writing axis-flipped SAX to %s", flipped_path.name)
     flipped = flip_content(load_nib_image(subj.paths.cine_sax), axis=2)
     save_nib_image(flipped, flipped_path, force=True)

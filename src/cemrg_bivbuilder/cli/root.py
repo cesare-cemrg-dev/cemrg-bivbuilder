@@ -28,6 +28,7 @@ from cemrg_bivbuilder.config import (
 from cemrg_bivbuilder.subject import create_workspace
 from cemrg_bivbuilder import registry
 from cemrg_bivbuilder.pipeline import anatomy as anatomy_pipeline
+from cemrg_bivbuilder.pipeline import lge as lge_pipeline
 from cemrg_bivbuilder.pipeline import labels as labels_lib
 
 
@@ -320,34 +321,58 @@ def status(root, config_path, patient_id, data_root) -> None:
         click.echo(f"subject.yaml: (none — shared config defaults apply)")
     click.echo("artefacts:")
     # Grouped by arm, each group in pipeline order: user-dropped inputs first,
-    # then the artefacts a mode writes. A "--" on an output row is normal --
-    # several scar modes are still stubs, so nothing has written them yet.
-    groups = [
-        ("anatomy", [
-            ("cine SAX", p.cine_sax),
-            ("cine CH2", p.cine_lax2),
-            ("cine CH4", p.cine_lax4),
-            ("whole-heart seg", p.seg_whole_heart),
-            ("refined seg", p.seg_anatomy_refined),
-            ("smooth seg", p.seg_anatomy_smooth),
-            ("biv mesh (.pts)", p.heart_mesh_base.with_suffix(".pts")),
-            ("myo model (.pts)", p.myo_mesh_base.with_suffix(".pts")),
-        ]),
-        ("scar", [
-            ("cvi42wsx dir", p.contours_dir),
-            ("dicom dir", p.dicom_dir),
-            ("LGE volume", p.lge_volume),
-            ("torso tet (.pts)", p.torso_mesh_base.with_suffix(".pts")),
-            ("scar seg", p.lge_scar_seg),
-            ("registered scar", p.output_scar_nifti),
-            ("LV_myo scar elem", p.lv_myo_scar_elem),
-        ]),
+    # then the artefacts a mode writes. A "--" on an output row is not
+    # necessarily a failure. Several scar modes are still stubs, so nothing has
+    # written them yet; and in the anatomy arm `smooth` is optional, so a
+    # subject meshed straight off the refined seg rightly shows "--" against
+    # the resampled and smooth rows.
+    anatomy_rows = [
+        ("cine SAX", p.cine_sax),
+        ("cine CH2", p.cine_lax2),
+        ("cine CH4", p.cine_lax4),
+        ("whole-heart seg", p.seg_whole_heart),
+        ("label4-handled seg", p.seg_whole_heart_label4_handled),
+        ("refined seg", p.seg_anatomy_refined),
+        ("resampled seg", p.seg_anatomy_resampled),
+        ("smooth seg", p.seg_anatomy_smooth),
+        # Whichever .inr `mesh` would actually build: smooth if present, else
+        # refined. Asking the pipeline beats guessing here.
+        ("mesh input (.inr)", anatomy_pipeline.inr_path(subj)),
+        ("biv mesh (.pts)", p.heart_mesh_base.with_suffix(".pts")),
+        ("biv mesh (.vtk)", p.heart_mesh_base.with_suffix(".vtk")),
+        ("mesh parfile", p.heart_mesh_parfile),
+        ("frame sidecar", p.anatomy_frame_sidecar),
+        ("mesh->world", p.mesh_to_world),
+        ("myo model (.pts)", p.myo_mesh_base.with_suffix(".pts")),
+        ("myo model (.vtk)", p.myo_mesh_base.with_suffix(".vtk")),
     ]
-    for arm, checks in groups:
+    scar_rows = [
+        ("cvi42wsx dir", p.contours_dir),
+        ("dicom dir", p.dicom_dir),
+        ("pickle dir", p.pickle_dir),
+        ("volume nifti", p.volume_nifti),
+        ("segmentation nifti", p.segmentation_nifti),
+        ("cine stack", p.cine_stack),
+        ("LGE volume", p.lge_volume),
+        ("scar seg", p.lge_scar_seg),
+        ("registered scar", p.output_scar_nifti),
+        ("registration viz", p.registration_viz_png),
+        ("torso tet (.pts)", p.torso_mesh_base.with_suffix(".pts")),
+        ("LV_myo scar elem", p.lv_myo_scar_elem),
+        ("torso scar elem", p.torso_scar_elem),
+    ]
+    # The flipped copies exist only under their flag, and a row for a file that
+    # can never appear is noise -- so these two are inserted, not listed.
+    if subj.flip_sax:
+        anatomy_rows.insert(3, ("flipped SAX", anatomy_pipeline.flipped_sax_path(subj)))
+    if subj.flip_lge:
+        scar_rows.insert(7, ("flipped LGE", lge_pipeline.flipped_lge_path(subj)))
+
+    for arm, checks in (("anatomy", anatomy_rows), ("scar", scar_rows)):
         click.echo(f"  {arm}:")
         for label, path in checks:
             mark = "OK" if path.exists() else "--"
-            click.echo(f"    [{mark}] {label:<18} {path}")
+            click.echo(f"    [{mark}] {label:<20} {path}")
 
 
 # --------------------------------------------------------------------- #

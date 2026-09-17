@@ -74,7 +74,7 @@ def resolve_model_dir(subj: Subject, params: LgeParams) -> Path:
     return model_dir
 
 
-def _flipped_lge_path(subj: Subject) -> Path:
+def flipped_lge_path(subj: Subject) -> Path:
     """Derived path for the axis-flipped LGE (leaves the user's drop intact)."""
     name = subj.paths.lge_volume.name
     if name.endswith(".nii.gz"):
@@ -93,7 +93,7 @@ def _resolve_lge_input(subj: Subject) -> Path:
     """
     if not subj.flip_lge:
         return subj.paths.lge_volume
-    flipped_path = _flipped_lge_path(subj)
+    flipped_path = flipped_lge_path(subj)
     logger.info("flip_lge set: writing axis-flipped LGE to %s", flipped_path.name)
     flipped = flip_content(load_nib_image(subj.paths.lge_volume), axis=2)
     save_nib_image(flipped, flipped_path, force=True)
