@@ -118,7 +118,7 @@ _ANATOMY_MODEL: list[ConfigKey] = [
     ConfigKey("carp_install_dir", None, "CARPentry install; overrides meshtool_dir"),
 ]
 
-# --- scar arm -----------------------------------------------------------
+# --- scar arm (image-based) + contour arm (CVI42) -----------------------
 # segment: VentriScar (nnU-Net) in Docker. Separate entry point from `detect`,
 # which manufactures a mask from CVI42 contours -- none of the detection.*
 # threshold knobs apply here. The image tag is deliberately unpinned: it is a
@@ -132,17 +132,64 @@ _SCAR_SEGMENT: list[ConfigKey] = [
     ConfigKey("lge.model_version", "default", "weights version; 'default' follows the manifest"),
     ConfigKey("lge.cache_dir", None, "weights cache (default ~/.cache/ventri_scar)"),
 ]
-_SCAR_DETECT: list[ConfigKey] = [
+# The cardioscar modes. `cardioscar_dir` selects LOCAL execution and is the
+# preferred backend where it exists; leaving it unset falls back to
+# `cardioscar.docker_image`. It sits beside meshtool_dir / m3d_dir / segtools_dir
+# because it is the same kind of thing: an install of external tooling, named by
+# its directory.
+_SCAR_ALIGN: list[ConfigKey] = [
+    ConfigKey("flip_lge", False, "LGE upside-down; flip axis 2", scope="subject"),
+    ConfigKey("scar_dirname", "scar", "cardioscar subdir under <subject>/"),
+    ConfigKey("cardioscar.lv_tag", 1, "element tag meaning LV myocardium"),
+    ConfigKey("cardioscar.min_align_gain", 1.0,
+              "containment points a translation must win to be kept"),
+]
+_SCAR_MASK: list[ConfigKey] = [
+    ConfigKey("flip_lge", False, "LGE upside-down; flip axis 2", scope="subject"),
+    ConfigKey("cardioscar.mask_labels", [1, 2, 3, 4],
+              "seg labels the mask keeps (1 = LV blood pool)"),
+]
+_SCAR_PREPARE: list[ConfigKey] = [
+    ConfigKey("scar_dirname", "scar", "cardioscar subdir under <subject>/"),
+    ConfigKey("cardioscar_dir", None, "dir holding the cardioscar binary; unset = Docker"),
+    ConfigKey("cardioscar.docker_image", "cemrg/cardioscar:0.3.0", "fallback image (pin by digest)"),
+    ConfigKey("cardioscar.slice_axis", "z", "x | y | z"),
+    ConfigKey("cardioscar.exclude_zero_intensity", True, "0.0 means outside the mask"),
+    ConfigKey("cardioscar.min_retained_fraction", 0.15,
+              "warn below this share of mesh nodes (expect ~0.5)"),
+    ConfigKey("cardioscar.min_retained_nodes", 5000,
+              "absolute fallback when the node total is unknown"),
+]
+_SCAR_TRAIN: list[ConfigKey] = [
+    ConfigKey("cardioscar_dir", None, "dir holding the cardioscar binary; unset = Docker"),
+    ConfigKey("cardioscar.docker_image", "cemrg/cardioscar:0.3.0", "fallback image (pin by digest)"),
+    ConfigKey("cardioscar.max_epochs", None, "unset = cardioscar's own default"),
+    ConfigKey("cardioscar.batch_size", None, "unset = cardioscar's own default"),
+    ConfigKey("cardioscar.hidden_size", None, "neurons per hidden layer"),
+    ConfigKey("cardioscar.hidden_layers", None, "number of hidden layers"),
+    ConfigKey("cardioscar.use_cpu", False, "force CPU for train and apply"),
+]
+_SCAR_APPLY: list[ConfigKey] = [
+    ConfigKey("cardioscar_dir", None, "dir holding the cardioscar binary; unset = Docker"),
+    ConfigKey("cardioscar.docker_image", "cemrg/cardioscar:0.3.0", "fallback image (pin by digest)"),
+    ConfigKey("cardioscar.mc_samples", 10, "MC dropout samples for uncertainty"),
+    ConfigKey("cardioscar.use_cpu", False, "force CPU for train and apply"),
+]
+_SCAR_ZERO: list[ConfigKey] = [
+    ConfigKey("cardioscar.lv_tag", 1, "element tag meaning LV myocardium"),
+]
+
+_CONTOUR_DETECT: list[ConfigKey] = [
     ConfigKey("detection.method", "nsd", "nsd | fwhm"),
     ConfigKey("detection.n_sd", 3.0, "SDs above reference-myo mean"),
     ConfigKey("detection.min_scar_size", 5, "min scar size (voxels)"),
     ConfigKey("detection.fallback_method", "nearest", "average | nearest | auto"),
 ]
-_SCAR_TO_NIFTI: list[ConfigKey] = [
+_CONTOUR_TO_NIFTI: list[ConfigKey] = [
     ConfigKey("reorder_stack", None, "1-based PNG slice order, apex->base",
               scope="subject"),
 ]
-_SCAR_TAG: list[ConfigKey] = [
+_CONTOUR_TAG: list[ConfigKey] = [
     ConfigKey("mesh_subdir", "mesh", "mesh subdir under <subject>/"),
     ConfigKey("torso_mesh_name", "torso_tet", "external CARP tet basename"),
     ConfigKey("lv_myo_name", "LV_myo", "LV myo mesh basename"),
@@ -163,12 +210,22 @@ MODE_KEYS: dict[tuple[str, str], list[ConfigKey]] = {
     ("anatomy", "mesh"): _ANATOMY_MESH,
     ("anatomy", "frame"): _ANATOMY_FRAME,
     ("anatomy", "model"): _ANATOMY_MODEL,
+    # scar arm: image-based, in run order. `segment` infers the mask from the
+    # LGE; the cardioscar modes interpolate it onto the mesh.
     ("scar", "segment"): _SCAR_SEGMENT,
-    ("scar", "extract"): [],
-    ("scar", "detect"): _SCAR_DETECT,
-    ("scar", "to-nifti"): _SCAR_TO_NIFTI,
-    ("scar", "register"): [],
-    ("scar", "tag"): _SCAR_TAG,
+    ("scar", "align"): _SCAR_ALIGN,
+    ("scar", "mask"): _SCAR_MASK,
+    ("scar", "prepare"): _SCAR_PREPARE,
+    ("scar", "train"): _SCAR_TRAIN,
+    ("scar", "apply"): _SCAR_APPLY,
+    ("scar", "zero"): _SCAR_ZERO,
+    # contour arm: CVI42 contours, thresholded. A different starting point, not
+    # a variant of `segment` -- the threshold knobs mean nothing on that route.
+    ("contour", "extract"): [],
+    ("contour", "detect"): _CONTOUR_DETECT,
+    ("contour", "to-nifti"): _CONTOUR_TO_NIFTI,
+    ("contour", "register"): [],
+    ("contour", "tag"): _CONTOUR_TAG,
 }
 
 

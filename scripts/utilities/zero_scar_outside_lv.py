@@ -2,20 +2,34 @@
 """Zero a cardioscar scar field outside the LV myocardium.
 
     python scripts/utilities/zero_scar_outside_lv.py --input AJR5d03314_myo_scar_lge_masked.vtk
-    python scripts/utilities/zero_scar_outside_lv.py --input scar.vtk --output scar_lvonly.vtk
+    python scripts/utilities/zero_scar_outside_lv.py --input scar.vtk --output scar_lvfield.vtk
 
-Writes ``<input>_lvonly.vtk`` beside the input unless ``--output`` says
+Writes ``<input>_lvfield.vtk`` beside the input unless ``--output`` says
 otherwise, and never modifies the input.
 
+NAME
+    ``_lvfield``, not the old ``_lvonly``. The mesh is NOT LV-only: every cell
+    survives and the output still carries elemTag 1 and 2. Only the scalar
+    *fields* are restricted to the LV, which is what the name now says.
+
 WHY
-    ``cardioscar apply`` writes ``scar_probability`` on every node of the
-    biventricular myocardium model. VentriScar labels the LV only, so every
-    value on the RV is extrapolated from nothing. This sets those nodes to zero.
+    ``cardioscar apply`` writes its fields on every node of the biventricular
+    myocardium model. VentriScar labels the LV only, so every value on the RV
+    is extrapolated from nothing. This sets those nodes to zero.
 
 THE RULE
     A node keeps its value if any element that touches it carries the LV tag.
-    Everything else goes to zero. ``scar_probability`` is per node and the tag
-    is per element, so the tag is spread to nodes first.
+    Everything else goes to zero. The fields are per node and the tag is per
+    element, so the tag is spread to nodes first.
+
+WHICH FIELDS
+    By default, EVERY float point array on the mesh, discovered at run time.
+    The previous hard-coded ``("scar_probability", "scar_uncertainty")`` left
+    cardioscar 0.3.0's ``raw_lge`` -- the primary field -- un-zeroed outside the
+    LV, and appending one name would only have deferred the same bug to 0.4.0.
+    Integer arrays and ``vtkOriginalPointIds`` are skipped: they are identifiers,
+    not fields, and zeroing one corrupts it silently. ``--arrays`` narrows the
+    set explicitly when that is what you want.
 
 TAGS
     Default ``--lv-tag 1``. The myocardium model has its own project-wide target
@@ -40,13 +54,32 @@ import pyvista as pv
 
 logger = logging.getLogger("zero_scar_outside_lv")
 
-DEFAULT_ARRAYS = ("scar_probability", "scar_uncertainty")
+# Point arrays that are identifiers rather than fields. extract_cells adds
+# vtkOriginalPointIds while the LV mask is built, and it is float-typed on some
+# VTK builds, so the dtype check alone would not catch it.
+NON_FIELD_ARRAYS = frozenset({"vtkOriginalPointIds", "vtkOriginalCellIds"})
 DEFAULT_TAG_ARRAY = "elemTag"
 
 
 def default_output(src: Path) -> Path:
-    """``<stem>_lvonly<ext>`` beside the input."""
-    return src.with_name(f"{src.stem}_lvonly{src.suffix}")
+    """``<stem>_lvfield<ext>`` beside the input."""
+    return src.with_name(f"{src.stem}_lvfield{src.suffix}")
+
+
+def zeroable_arrays(mesh: pv.DataSet) -> list[str]:
+    """Every point array that is a scalar field, discovered at run time.
+
+    See "WHICH FIELDS" above for why this is discovered rather than listed.
+    """
+    out = []
+    for name in mesh.point_data.keys():
+        if name in NON_FIELD_ARRAYS:
+            continue
+        if np.asarray(mesh.point_data[name]).dtype.kind != "f":
+            logger.debug("skip %s: not a float array.", name)
+            continue
+        out.append(name)
+    return out
 
 
 def read_tags(mesh: pv.DataSet, tag_array: str) -> np.ndarray:
@@ -105,9 +138,12 @@ def zero_outside(mesh: pv.DataSet, keep: np.ndarray, arrays: list[str]) -> list[
     return changed
 
 
-def process(src: Path, dst: Path, lv_tag: int, arrays: list[str],
+def process(src: Path, dst: Path, lv_tag: int, arrays: list[str] | None,
             tag_array: str, force: bool = False) -> Path:
     """Post-process one cardioscar mesh. Returns the output path.
+
+    ``arrays=None`` means "every scalar field on the mesh", which is the
+    default and the safe answer; pass a list only to narrow it deliberately.
 
     Raises:
         ValueError: If the output would overwrite the input, or no array changed.
@@ -134,10 +170,18 @@ def process(src: Path, dst: Path, lv_tag: int, arrays: list[str],
                 lv_tag, int(keep.sum()), mesh.n_points,
                 100.0 * keep.sum() / mesh.n_points)
 
-    changed = zero_outside(mesh, keep, arrays)
+    wanted = arrays if arrays is not None else zeroable_arrays(mesh)
+    if not wanted:
+        raise ValueError(
+            f"{src.name}: no scalar field to zero. Found "
+            f"{list(mesh.point_data.keys())}."
+        )
+    logger.info("  zeroing %d field(s): %s", len(wanted), ", ".join(wanted))
+
+    changed = zero_outside(mesh, keep, wanted)
     if not changed:
         raise ValueError(
-            f"{src.name}: none of {arrays} is a point array; nothing to do. "
+            f"{src.name}: none of {wanted} is a point array; nothing to do. "
             f"Found {list(mesh.point_data.keys())}."
         )
 
@@ -155,12 +199,13 @@ def main() -> int:
     parser.add_argument("--input", required=True, type=Path,
                         help="cardioscar output mesh (VTK).")
     parser.add_argument("--output", type=Path, default=None,
-                        help="Output path (default: <input>_lvonly.vtk).")
+                        help="Output path (default: <input>_lvfield.vtk).")
     parser.add_argument("--lv-tag", type=int, default=1,
                         help="Element tag that means LV myocardium "
                              "(default: %(default)s).")
-    parser.add_argument("--arrays", nargs="+", default=list(DEFAULT_ARRAYS),
-                        help="Point arrays to zero (default: %(default)s).")
+    parser.add_argument("--arrays", nargs="+", default=None,
+                        help="Narrow to these point arrays (default: every "
+                             "scalar field on the mesh).")
     parser.add_argument("--tag-array", default=DEFAULT_TAG_ARRAY,
                         help="Cell array holding the tags (default: %(default)s).")
     parser.add_argument("--list-tags", action="store_true",

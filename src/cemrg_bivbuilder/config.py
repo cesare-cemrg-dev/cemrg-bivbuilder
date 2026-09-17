@@ -14,6 +14,7 @@ from cemrg_bivbuilder import registry
 from cemrg_bivbuilder.subject import (
     AnatomyParams,
     DetectionParams,
+    CardioscarParams,
     LgeParams,
     MeshParams,
     ModelParams,
@@ -86,6 +87,8 @@ _SUBJECT_LAYOUT_KEYS = (
     "lge_volume_template",
     "lge_seg_template",
     "lge_models_name",
+    # cardioscar-side layout (scar align/mask/prepare/train/apply/zero)
+    "scar_dirname",
     # filename templates
     "cine_stack_template",
     "volume_nifti_name",
@@ -164,6 +167,7 @@ _RUNNER_DIR_KEYS: dict[str, str] = {
     "carp_install_dir": "a CARPentry install (config.sh)",
     "segtools_dir": "a segtools install (.venv/bin/activate)",
     "m3d_dir": "the meshtools3d binary",
+    "cardioscar_dir": "the cardioscar binary (a conda env's bin/)",
 }
 
 
@@ -296,6 +300,91 @@ def load_lge_params(config_path: Path | None = None) -> LgeParams:
         model_key=lge.get("model_key", "scar_segmenter"),
         model_version=lge.get("model_version", "default"),
         cache_dir=Path(cache_dir).expanduser() if cache_dir else None,
+    )
+
+
+def load_cardioscar_params(config_path: Path | None = None) -> CardioscarParams:
+    """Read the optional ``cardioscar:`` block. Defaults match CardioscarParams.
+
+    ``mask_labels`` is spelled in config as the label list itself rather than as
+    ``include_bloodpool``, because the list is what actually reaches the mask
+    and a cohort with a different labelling scheme needs to say so. The CLI
+    flag is the convenience over the common case.
+    """
+    cs = _read(config_path).get("cardioscar", {}) or {}
+    base = CardioscarParams()
+
+    def _opt_int(key: str) -> int | None:
+        value = cs.get(key)
+        return int(value) if value is not None else None
+
+    labels = cs.get("mask_labels")
+    arms = cs.get("arms")
+    return CardioscarParams(
+        docker_image=cs.get("docker_image", base.docker_image),
+        arms=tuple(arms) if arms else base.arms,
+        mask_labels=tuple(int(v) for v in labels) if labels else base.mask_labels,
+        slice_axis=cs.get("slice_axis", base.slice_axis),
+        exclude_zero_intensity=bool(
+            cs.get("exclude_zero_intensity", base.exclude_zero_intensity)
+        ),
+        min_retained_nodes=int(
+            cs.get("min_retained_nodes", base.min_retained_nodes)
+        ),
+        min_retained_fraction=float(
+            cs.get("min_retained_fraction", base.min_retained_fraction)
+        ),
+        max_epochs=_opt_int("max_epochs"),
+        batch_size=_opt_int("batch_size"),
+        hidden_size=_opt_int("hidden_size"),
+        hidden_layers=_opt_int("hidden_layers"),
+        mc_samples=int(cs.get("mc_samples", base.mc_samples)),
+        use_cpu=bool(cs.get("use_cpu", base.use_cpu)),
+        lv_tag=int(cs.get("lv_tag", base.lv_tag)),
+        min_align_gain=float(cs.get("min_align_gain", base.min_align_gain)),
+    )
+
+
+def cardioscar_params_from_cli(config_path: Path | str,
+                               include_bloodpool: bool | None = None,
+                               mc_samples: int | None = None,
+                               use_cpu: bool = False,
+                               lv_tag: int | None = None) -> CardioscarParams:
+    """Build CardioscarParams from the config block + this run's click flags.
+
+    ``include_bloodpool`` is a *view* of ``mask_labels``: True means label 1 is
+    in the list, False means it is not. Passing ``None`` (the flag was not
+    given) leaves whatever the config says alone, so a cohort with a custom
+    label list is not silently overwritten by a default.
+
+    ``use_cpu`` is one-way on purpose: ``--cpu`` can force CPU, but there is no
+    flag that forces GPU over a config that asked for CPU. A config sets CPU
+    because the GPU could not do the job.
+    """
+    base = load_cardioscar_params(config_path=config_path)
+
+    labels = base.mask_labels
+    if include_bloodpool is True and 1 not in labels:
+        labels = tuple(sorted({1, *labels}))
+    elif include_bloodpool is False:
+        labels = tuple(v for v in labels if v != 1)
+
+    return CardioscarParams(
+        docker_image=base.docker_image,
+        arms=base.arms,
+        mask_labels=labels,
+        slice_axis=base.slice_axis,
+        exclude_zero_intensity=base.exclude_zero_intensity,
+        min_retained_nodes=base.min_retained_nodes,
+        min_retained_fraction=base.min_retained_fraction,
+        max_epochs=base.max_epochs,
+        batch_size=base.batch_size,
+        hidden_size=base.hidden_size,
+        hidden_layers=base.hidden_layers,
+        mc_samples=mc_samples if mc_samples is not None else base.mc_samples,
+        use_cpu=base.use_cpu or use_cpu,
+        lv_tag=lv_tag if lv_tag is not None else base.lv_tag,
+        min_align_gain=base.min_align_gain,
     )
 
 

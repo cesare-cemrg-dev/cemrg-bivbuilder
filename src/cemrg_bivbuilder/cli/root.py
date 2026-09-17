@@ -25,10 +25,11 @@ from cemrg_bivbuilder.config import (
     set_config_value,
     write_config,
 )
-from cemrg_bivbuilder.subject import create_workspace
+from cemrg_bivbuilder.subject import SCAR_ARMS, create_workspace
 from cemrg_bivbuilder import registry
 from cemrg_bivbuilder.pipeline import anatomy as anatomy_pipeline
 from cemrg_bivbuilder.pipeline import lge as lge_pipeline
+from cemrg_bivbuilder.pipeline import cardioscar as cardioscar_pipeline
 from cemrg_bivbuilder.pipeline import labels as labels_lib
 
 
@@ -361,14 +362,41 @@ def status(root, config_path, patient_id, data_root) -> None:
         ("LV_myo scar elem", p.lv_myo_scar_elem),
         ("torso scar elem", p.torso_scar_elem),
     ]
+    # The cardioscar arm. Per-arm files come from the pipeline's path functions,
+    # not from SubjectPaths: <subject>/scar/ carries two arms, and the arm is
+    # part of every filename. A "--" here is normal until the arm has been run.
+    cardioscar_rows = [
+        ("world mesh (.vtk)", p.myo_mesh_world_base.with_suffix(".vtk")),
+        ("align sidecar", p.scar_align_sidecar),
+        # Written only when the translation improved containment, so "--" is a
+        # result (no gain), not a missing step. Read the sidecar to tell which.
+        ("aligned mesh (.vtk)", p.myo_mesh_aligned_base.with_suffix(".vtk")),
+        ("myo mask", p.lge_myomask),
+        ("LGE masked", p.lge_masked),
+        ("LGE seg masked", p.lge_seg_masked),
+    ]
+    for arm in SCAR_ARMS:
+        cardioscar_rows += [
+            (f"training [{arm}]", cardioscar_pipeline.training_npz(subj, arm)),
+            (f"weights [{arm}]", cardioscar_pipeline.model_weights(subj, arm)),
+            (f"scar mesh [{arm}]", cardioscar_pipeline.scar_mesh(subj, arm)),
+            (f"lvfield [{arm}]", cardioscar_pipeline.scar_mesh_lvfield(subj, arm)),
+        ]
+
     # The flipped copies exist only under their flag, and a row for a file that
     # can never appear is noise -- so these two are inserted, not listed.
     if subj.flip_sax:
         anatomy_rows.insert(3, ("flipped SAX", anatomy_pipeline.flipped_sax_path(subj)))
     if subj.flip_lge:
+        # Both files are flipped by the cardioscar arm; `segment` flips only the
+        # volume. Two rows, so a half-done flip is visible.
         scar_rows.insert(7, ("flipped LGE", lge_pipeline.flipped_lge_path(subj)))
+        cardioscar_rows.insert(
+            3, ("flipped LGE seg",
+                cardioscar_pipeline.flipped_path(p.lge_scar_seg)))
 
-    for arm, checks in (("anatomy", anatomy_rows), ("scar", scar_rows)):
+    for arm, checks in (("anatomy", anatomy_rows), ("scar", scar_rows),
+                        ("cardioscar", cardioscar_rows)):
         click.echo(f"  {arm}:")
         for label, path in checks:
             mark = "OK" if path.exists() else "--"

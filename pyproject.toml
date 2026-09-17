@@ -25,11 +25,16 @@ dependencies = [
     "pycemrg-image-analysis",
     "pycemrg-meshing",
     "pycemrg-model-creation",
+    # Imported directly by the cardioscar arm (mesh field read/write) and by
+    # scripts/utilities/zero_scar_outside_lv.py. It arrived transitively via
+    # pycemrg-model-creation; code that imports a package should declare it.
+    "pyvista",
 ]
 
 [project.scripts]
 bivbuilder = "cemrg_bivbuilder.cli.root:cli"
 bivbuilder-scar = "cemrg_bivbuilder.cli.scar:scar"
+bivbuilder-contour = "cemrg_bivbuilder.cli.contour:contour"
 bivbuilder-anatomy = "cemrg_bivbuilder.cli.anatomy:anatomy"
 
 [project.urls]

@@ -29,6 +29,20 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 
+def nii_stem(path: Path) -> str:
+    """Filename without its NIfTI extension (``Path.stem`` leaves ``.nii``).
+
+    ``Path("a_lge.nii.gz").stem`` is ``"a_lge.nii"``, so deriving a sibling
+    name from it yields ``a_lge.nii_masked.nii.gz``. Everything that names a
+    file after an existing NIfTI goes through here instead.
+    """
+    name = path.name
+    for suffix in (".nii.gz", ".nii"):
+        if name.endswith(suffix):
+            return name[: -len(suffix)]
+    return path.stem
+
+
 # --------------------------------------------------------------------- #
 # Per-subject data paths                                                 #
 # --------------------------------------------------------------------- #
@@ -93,6 +107,27 @@ class SubjectPaths:
     lge_config_dir: Path               # <config_dir>/<lge_config_dirname>/
     lge_models_manifest: Path          # <lge_config_dir>/lge_models.yaml  (AssetManager)
 
+    # 07b LGE masked to myocardium + scar (``scar mask`` — cardioscar's input
+    # prep). Derived from lge_volume / lge_scar_seg rather than given templates
+    # of their own, so they follow whatever those two are configured to be.
+    #
+    # These three are in the SAME frame as whatever ``mask`` was fed, which is
+    # the flipped copy when ``flip_lge`` is set. Nothing in the filename says
+    # so — exactly as with ``lge_scar_seg``. The record is ``scar_mask_sidecar``,
+    # and ``mask`` re-runs itself when that sidecar disagrees with the flag.
+    lge_myomask: Path                  # <lge_dir>/<id>_lge_myomask.nii.gz
+    lge_masked: Path                   # <lge_dir>/<id>_lge_masked.nii.gz
+    lge_seg_masked: Path               # <lge_dir>/<id>_lge_seg_masked.nii.gz
+
+    # 09-12 cardioscar arm (scar align / prepare / train / apply / zero).
+    # <subject>/scar/ carries TWO arms per subject (lge + seg), so the per-arm
+    # artefacts are built by ``pipeline.cardioscar.training_npz(subj, arm)`` and
+    # its siblings rather than by eight fields whose names encode the arm.
+    scar_dir: Path                     # <subject_dir>/<scar_dirname>/
+    scar_align_sidecar: Path           # <scar_dir>/<id>_scar_align.json
+    scar_mask_sidecar: Path            # <scar_dir>/<id>_scar_mask.json
+    scar_run_sidecar: Path             # <scar_dir>/<id>_scar_run.json  (provenance)
+
     # 01 Output (script 1)
     pickle_dir: Path                   # <subject_dir>/SAX_data_AA/<wsx-name>/<UID>.pickle
 
@@ -129,6 +164,16 @@ class SubjectPaths:
     model_dir: Path                    # <anatomy_dir>/<model_dirname>/
     myo_mesh_dir: Path                 # <model_dir>/refined/
     myo_mesh_base: Path                # <myo_mesh_dir>/<id>_myo  (basename, no ext)
+    # The same model with its nodes carried into world LPS mm by
+    # `anatomy frame --emit-world-pts`. This is the mesh cardioscar consumes:
+    # it is the only one in the LGE's own coordinate system. Derived from
+    # myo_mesh_base (+ "_world") rather than given its own template, so the two
+    # cannot drift apart.
+    myo_mesh_world_base: Path          # <myo_mesh_dir>/<id>_myo_world  (basename)
+    # `scar align`'s output: the same world mesh translated onto the LGE. Only
+    # written when the translation improved containment, so its absence is a
+    # result, not a failure -- resolve_scar_mesh() prefers it when it exists.
+    myo_mesh_aligned_base: Path        # <myo_mesh_dir>/<id>_myo_world_aligned
     # Element-tag registries for the model step. Source = "what the mesh tags
     # mean now" (varies per subject: some meshes come out compacted to 1..N,
     # hence the override); target = "what they should be" (project-wide by
@@ -196,6 +241,12 @@ class Subject:
     # two different programs, two different handlers, two different config
     # keys. Only `anatomy mesh` needs this one.
     m3d_dir: Path | None = None
+    # cardioscar install dir -- the directory holding the `cardioscar` and
+    # `cardioscar-utils` binaries (a conda env's `bin/`). Setting it selects
+    # LOCAL execution for the cardioscar arm; leaving it unset falls back to
+    # the Docker image in CardioscarParams. Local is the faster path where a
+    # GPU is present, and needs no bind mounts or container-path translation.
+    cardioscar_dir: Path | None = None
 
     # Layout overrides -- subject data side
     cvi42wsx_dirname: str = "cvi42wsx"
@@ -228,6 +279,12 @@ class Subject:
     lge_volume_template: str = "{patient_id}_lge.nii.gz"
     lge_seg_template: str = "{patient_id}_lge_seg.nii.gz"
     lge_models_name: str = "lge_models.yaml"
+
+    # Layout overrides -- cardioscar side (scar align/mask/prepare/train/apply).
+    # Only the directory is a knob: the artefacts inside it keep the names the
+    # cohort already carries on disk (training_<arm>_masked.npz and friends),
+    # which pipeline.cardioscar builds per arm.
+    scar_dirname: str = "scar"                 # <subject_dir>/<scar_dirname>/
 
     # Layout overrides -- native mesh side (anatomy mesh, under anatomy_dir)
     heart_mesh_dirname: str = "heart_mesh"
@@ -275,6 +332,9 @@ class Subject:
         # SubjectPaths names the same file the builder will write.
         myo_mesh_dir = model_dir / "refined"
         myo_mesh_name = self.myo_mesh_template.format(patient_id=self.patient_id)
+        scar_dir = subject_dir / self.scar_dirname
+        lge_volume_name = self.lge_volume_template.format(patient_id=self.patient_id)
+        lge_seg_name = self.lge_seg_template.format(patient_id=self.patient_id)
 
         return SubjectPaths(
             patient_id=self.patient_id,
@@ -308,6 +368,13 @@ class Subject:
             ),
             lge_config_dir=lge_config_dir,
             lge_models_manifest=lge_config_dir / self.lge_models_name,
+            lge_myomask=lge_dir / f"{nii_stem(Path(lge_volume_name))}_myomask.nii.gz",
+            lge_masked=lge_dir / f"{nii_stem(Path(lge_volume_name))}_masked.nii.gz",
+            lge_seg_masked=lge_dir / f"{nii_stem(Path(lge_seg_name))}_masked.nii.gz",
+            scar_dir=scar_dir,
+            scar_align_sidecar=scar_dir / f"{self.patient_id}_scar_align.json",
+            scar_mask_sidecar=scar_dir / f"{self.patient_id}_scar_mask.json",
+            scar_run_sidecar=scar_dir / f"{self.patient_id}_scar_run.json",
             anatomy_dir=anatomy_dir,
             anatomy_config_dir=anatomy_config_dir,
             cine_sax=anatomy_dir / self.cine_sax_name,
@@ -344,6 +411,8 @@ class Subject:
             model_dir=model_dir,
             myo_mesh_dir=myo_mesh_dir,
             myo_mesh_base=myo_mesh_dir / myo_mesh_name,
+            myo_mesh_world_base=myo_mesh_dir / f"{myo_mesh_name}_world",
+            myo_mesh_aligned_base=myo_mesh_dir / f"{myo_mesh_name}_world_aligned",
             mesh_labels_project=anatomy_config_dir / self.mesh_labels_name,
             mesh_labels_subject=subject_dir / self.mesh_labels_name,
             model_labels_project=anatomy_config_dir / self.model_labels_name,
@@ -367,6 +436,32 @@ class Subject:
             "Subject has neither carp_install_dir nor meshtool_dir; "
             "cannot locate a meshtool binary."
         )
+
+    @property
+    def cardioscar_bin(self) -> Path:
+        """The local ``cardioscar`` binary. Raises when local mode is not set up.
+
+        Callers that can fall back to Docker must check ``cardioscar_dir is
+        None`` first rather than catching this: an unset dir means "use Docker",
+        which is a choice, not a failure.
+        """
+        if self.cardioscar_dir is None:
+            raise ValueError(
+                "Subject has no cardioscar_dir; cannot locate a local "
+                "cardioscar binary. Set 'cardioscar_dir' in config.yaml to the "
+                "directory holding the binary (e.g. <conda env>/bin), or leave "
+                "it unset to run the Docker image instead."
+            )
+        return self.cardioscar_dir / "cardioscar"
+
+    @property
+    def cardioscar_utils_bin(self) -> Path:
+        """The local ``cardioscar-utils`` binary (slice QC; ships beside it)."""
+        if self.cardioscar_dir is None:
+            raise ValueError(
+                "Subject has no cardioscar_dir; cannot locate cardioscar-utils."
+            )
+        return self.cardioscar_dir / "cardioscar-utils"
 
     # Deliberately NOT folded into `meshtool_bin`: meshtools3d is the in-house
     # volumetric mesher, meshtool is CARP's mesh utility. Different binaries,
@@ -438,6 +533,68 @@ class LgeParams:
 
 
 # --------------------------------------------------------------------- #
+# Cardioscar params (scar align / mask / prepare / train / apply / zero)  #
+# --------------------------------------------------------------------- #
+# The two training arms. "lge" learns from the masked LGE intensity, "seg"
+# from the masked VentriScar segmentation -- the same mesh, two sources of
+# truth, kept side by side so one can be read against the other. Every mode
+# below is per-arm, and every per-arm artefact carries the arm in its name.
+SCAR_ARMS: tuple[str, ...] = ("lge", "seg")
+
+
+@dataclass(frozen=True)
+class CardioscarParams:
+    """Run-knobs for the cardioscar arm.
+
+    ``docker_image`` is the FALLBACK backend. Local execution (``Subject.
+    cardioscar_dir``) is preferred where it is available: it needs no bind
+    mounts, no container-path translation and no uid/gid juggling, and it can
+    reach a GPU that the CPU-only image cannot. The image is pinned by tag
+    here and should be pinned by digest in a config that must be reproducible.
+
+    ``mask_labels`` is what ``mask`` keeps from the VentriScar segmentation.
+    The default includes the blood pool (label 1) because that is the variant
+    measured to work; ``--no-include-bloodpool`` drops to ``(2, 3, 4)``, which
+    makes a poor alignment more visible and is a diagnostic rather than the
+    normal path. Label 4 is empty across the Stanford cohort, so ``(2, 3, 4)``
+    selects ``{2, 3}`` there -- it stays in the tuple because it is part of the
+    scheme and does appear in other cohorts.
+    """
+
+    docker_image: str = "cemrg/cardioscar:0.3.0"
+    arms: tuple[str, ...] = SCAR_ARMS
+    # -- mask
+    mask_labels: tuple[int, ...] = (1, 2, 3, 4)
+    # -- prepare
+    slice_axis: str = "z"              # x | y | z; z is the slice axis here
+    exclude_zero_intensity: bool = True  # after mask, 0.0 means "outside"
+    # `prepare` drops nodes outside the image volume silently, so a wrong frame
+    # or a missed flip still writes a plausible .npz. The FRACTION is the real
+    # signal -- a broken subject keeps a few hundred of 66,490 (0.5%) while a
+    # healthy one keeps about half -- so the fraction is checked whenever the
+    # mesh node count is known, and the absolute floor is only the fallback for
+    # when it is not. An absolute floor alone cries wolf on a small mesh.
+    min_retained_nodes: int = 5000     # fallback when the node total is unknown
+    min_retained_fraction: float = 0.15  # of the mesh's nodes; expect ~0.5
+    # -- train
+    max_epochs: int | None = None      # None -> cardioscar's own default
+    batch_size: int | None = None
+    hidden_size: int | None = None
+    hidden_layers: int | None = None
+    # -- apply
+    mc_samples: int = 10
+    # -- train + apply
+    use_cpu: bool = False              # passes --cpu to both
+    # -- zero
+    lv_tag: int = 1                    # model_labels.yaml: LV_myo -> 1
+    # -- align
+    # Below this containment gain (percentage points) the translation is not
+    # worth the second mesh on disk, so align reverts. Zero would keep a
+    # translation that changed nothing measurable.
+    min_align_gain: float = 1.0
+
+
+# --------------------------------------------------------------------- #
 # Smooth params (anatomy smooth)                                         #
 # --------------------------------------------------------------------- #
 @dataclass(frozen=True)
@@ -499,6 +656,7 @@ _DATA_DIRS_TO_CREATE = (
     "output_dir", "output_images_dir", "output_masks_dir", "output_viz_dir",
     "anatomy_dir",
     "lge_dir",          # drop zone for the LGE volume, like anatomy_dir for CINE
+    "scar_dir",         # cardioscar arm outputs (two arms per subject)
 )
 
 
@@ -529,6 +687,9 @@ def to_json(subj: Subject, filepath: Path | None = None) -> str:
             str(subj.carp_install_dir) if subj.carp_install_dir else None
         ),
         "segtools_dir": str(subj.segtools_dir) if subj.segtools_dir else None,
+        "cardioscar_dir": (
+            str(subj.cardioscar_dir) if subj.cardioscar_dir else None
+        ),
         "paths": {
             k: str(v) if isinstance(v, Path) else v
             for k, v in asdict(subj.paths).items()
