@@ -88,25 +88,74 @@ _SEEDED_TEMPLATES = {
 }
 
 
-def _seed_template(target: Path) -> None:
-    """Copy a shipped template to ``target``, never clobbering what is there.
+def _seed_template(target: Path, *, overwrite: bool = False,
+                   dry_run: bool = False) -> bool:
+    """Copy a shipped template to ``target``.
 
-    Never clobbers on purpose: every file seeded this way holds hand-set facts
-    (a corrected label integer, a local weights path) that a re-run of an
-    idempotent `config init` must not undo.
+    Default (the `config init` path): never clobbers what is there, on purpose.
+    Every file seeded this way holds hand-set facts (a corrected label integer,
+    a local weights path) that a re-run of an idempotent `config init` must not
+    undo.
+
+    ``overwrite`` is the `config reseed` path — pull the shipped template
+    forward on a project scaffolded before that template moved, keeping one
+    level of undo in ``<name>.bak``. ``dry_run`` reports what that would do and
+    writes nothing. Returns True when the file was (or would be) rewritten,
+    so `reseed` can stay quiet about the ones already in step.
     """
     template_name, note = _SEEDED_TEMPLATES[target.name]
-    if target.exists():
+    if target.exists() and not (overwrite or dry_run):
         click.echo(f"  {target.name} exists, keeping it: {target}")
-        return
+        return False
+
     template = repo_template(template_name)
     if template is None:
         click.echo(f"  {target.name} NOT seeded (no template found); "
                    f"copy config/{template_name} to {target}")
-        return
-    target.parent.mkdir(parents=True, exist_ok=True)
+        return False
+
+    if not target.exists():
+        if dry_run:
+            click.echo(f"  {target.name} missing, would seed: {target}   ({note})")
+            return True
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(template, target)
+        click.echo(f"  Wrote {target}   ({note})")
+        return True
+
+    # Past here the file exists and we are allowed to replace it (reseed only).
+    if target.read_bytes() == template.read_bytes():
+        click.echo(f"  {target.name} same as template, nothing to do: {target}")
+        return False
+    if dry_run:
+        click.echo(f"  {target.name} DIFFERS from template: {target}")
+        click.echo(f"      template: {template}")
+        return True
+
+    # One level of undo, not a history: a second reseed overwrites the .bak.
+    backup = target.with_suffix(target.suffix + ".bak")
+    shutil.copyfile(target, backup)
     shutil.copyfile(template, target)
-    click.echo(f"  Wrote {target}   ({note})")
+    click.echo(f"  Rewrote {target}   ({note})")
+    click.echo(f"      previous kept at {backup}")
+    return True
+
+
+def _project_seed_targets(probe) -> dict[str, Path]:
+    """The four seeded project files, keyed by filename, for a probe Subject.
+
+    One place where a `_SEEDED_TEMPLATES` name is tied to its path, so `init`
+    and `reseed` cannot drift apart.
+    """
+    return {
+        path.name: path
+        for path in (
+            probe.paths.anatomy_labels_project,
+            probe.paths.mesh_labels_project,
+            probe.paths.model_labels_project,
+            probe.paths.lge_models_manifest,
+        )
+    }
 
 
 @config.command("init")
@@ -154,10 +203,8 @@ def config_init(root, output, patient_id, data_root, force) -> None:
     # Subject keeps the layout logic in one place.
     probe = load_subject(patient_id=patient_id or "_", config_path=target,
                          require_exists=False)
-    _seed_template(probe.paths.anatomy_labels_project)
-    _seed_template(probe.paths.mesh_labels_project)
-    _seed_template(probe.paths.model_labels_project)
-    _seed_template(probe.paths.lge_models_manifest)
+    for seed_target in _project_seed_targets(probe).values():
+        _seed_template(seed_target)
 
     if patient_id is None:
         return
@@ -176,6 +223,68 @@ def config_init(root, output, patient_id, data_root, force) -> None:
     else:
         subject_file.write_text(registry.render_subject_yaml())
         click.echo(f"  Wrote {subject_file}")
+
+
+@config.command("reseed")
+@click.argument("names", nargs=-1,
+                type=click.Choice(sorted(_SEEDED_TEMPLATES)))
+@click.option("-r", "--root", type=click.Path(path_type=Path), default=None,
+              help="Data folder holding config.yaml + the subject folders "
+                   "(default: CWD).")
+@click.option("-o", "--output", type=click.Path(path_type=Path), default=None,
+              help="Explicit config path (overrides --root/config.yaml).")
+@click.option("--dry-run", is_flag=True,
+              help="Report only, even with --force.")
+@click.option("-f", "--force", is_flag=True,
+              help="Actually rewrite, keeping the previous file as <name>.bak.")
+def config_reseed(names, root, output, dry_run, force) -> None:
+    """Pull the shipped templates forward onto an existing project's config.
+
+    `config init` seeds the four hand-authored project files ONCE and never
+    touches them again, so a project scaffolded early keeps the templates as
+    they were that day. This is the way to refresh them when the templates
+    move — e.g. `mesh_labels.yaml`/`model_labels.yaml` gaining the `MODEL`
+    group that `anatomy model` extracts.
+
+    Reports by default and writes nothing. With --force it replaces each
+    differing file, keeping the previous one as <name>.bak (one level of undo,
+    not a history). Name one or more files to limit it; the default is all four.
+
+    It never touches a per-subject override — see `labels override` and
+    `labels mesh-override` for those.
+    """
+    target = Path(output) if output else (Path(root) if root else Path.cwd()) / "config.yaml"
+    target = target.expanduser()
+    if not target.exists():
+        raise click.ClickException(
+            f"No config at {target}. Run `bivbuilder config init --root "
+            f"<root>` to scaffold the project first."
+        )
+
+    # Same placeholder-subject probe as `config init`: the seeded files are
+    # project-level, so the id never reaches a path that matters.
+    probe = load_subject(patient_id="_", config_path=target,
+                         require_exists=False)
+    targets = _project_seed_targets(probe)
+    selected = list(names) if names else list(targets)
+
+    report_only = dry_run or not force
+    click.echo(f"# config: {target}")
+    click.echo("# reporting only; pass --force to write"
+               if report_only else "# rewriting, previous kept as <name>.bak")
+    pending = [name for name in selected
+               if _seed_template(targets[name], overwrite=True,
+                                 dry_run=report_only)]
+
+    if report_only:
+        if pending:
+            click.echo("Write them with `bivbuilder config reseed "
+                       + " ".join(pending) + " --force`.")
+        else:
+            click.echo("Everything is already in step with the shipped templates.")
+    else:
+        click.echo("A per-subject override is NOT reached by this — refresh one "
+                   "with `bivbuilder labels mesh-override [--compacted] -f -p <id>`.")
 
 
 @config.command("show")
@@ -346,6 +455,10 @@ def status(root, config_path, patient_id, data_root) -> None:
         ("mesh->world", p.mesh_to_world),
         ("myo model (.pts)", p.myo_mesh_base.with_suffix(".pts")),
         ("myo model (.vtk)", p.myo_mesh_base.with_suffix(".vtk")),
+        # `anatomy world`'s output. The myo one appears again under
+        # cardioscar: below -- same file, listed there as the consumer's view.
+        ("world mesh heart (.vtk)", p.heart_mesh_world_base.with_suffix(".vtk")),
+        ("world mesh myo (.vtk)", p.myo_mesh_world_base.with_suffix(".vtk")),
     ]
     scar_rows = [
         ("cvi42wsx dir", p.contours_dir),

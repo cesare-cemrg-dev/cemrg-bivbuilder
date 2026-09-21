@@ -1,4 +1,4 @@
-"""``bivbuilder-anatomy`` — anatomy arm: segment / refine / smooth / mesh.
+"""``bivbuilder-anatomy`` — anatomy arm: segment / refine / smooth / mesh / world.
 
   segment  CardioForm Docker -> whole-heart seg (incl. flip_sax).
   refine   biventricular_basic -> mesh-ready biv label map.
@@ -6,6 +6,7 @@
   mesh     .inr -> meshtools3d native biv tet mesh -> VTK via meshtool.
   frame    recover + verify the mesh -> world transform (segsmooth drops it).
   model    biv tet mesh -> myo + valve model (extract, simplify, relabel).
+  world    apply the transform -> <mesh>_world.{pts,elem,vtk} for cardioscar.
 """
 from __future__ import annotations
 
@@ -25,7 +26,7 @@ from cemrg_bivbuilder.pipeline import anatomy as anatomy_pipeline
 
 @click.group()
 def anatomy() -> None:
-    """Image-derived anatomy: segment, refine, smooth, mesh, frame, model."""
+    """Image-derived anatomy: segment, refine, smooth, mesh, frame, model, world."""
     setup_logging()
 
 
@@ -113,7 +114,8 @@ def mesh(root, config_path, patient_id, data_root, print_config,
 @anatomy.command("frame")
 @anchor_options
 @click.option("--emit-world-pts", is_flag=True,
-              help="Also write <mesh>_world.pts with the transform applied.")
+              help="Deprecated: use `bivbuilder-anatomy world`. Delegates to "
+                   "it, so it now also writes the .elem and the .vtk.")
 @click.option("--no-check", "check", flag_value=False, default=True,
               help="Write the transform without verifying it against the "
                    "refined segmentation.")
@@ -136,6 +138,28 @@ def frame(root, config_path, patient_id, data_root, print_config,
     subj = resolve_subject(config_path, root, patient_id, data_root, print_config)
     anatomy_pipeline.frame(subj, force=force, check=check,
                            emit_world_pts=emit_world_pts)
+
+
+@anatomy.command("world")
+@anchor_options
+@click.option("--no-check", "check", flag_value=False, default=True,
+              help="Write the world meshes without verifying them against "
+                   "the refined segmentation.")
+@click.option("--force", is_flag=True,
+              help="Rebuild even if the world .vtk exists.")
+def world(root, config_path, patient_id, data_root, print_config,
+          check, force) -> None:
+    """Carry the meshes into world coordinates (run this after `model`).
+
+    The tet mesh and the myocardium model leave meshtools3d pinned to the .inr
+    array corner in micrometres. This applies the transform `frame` composed,
+    writing <mesh>_world.{pts,elem,vtk} for both.
+
+    Not optional: `bivbuilder-scar` reads the world-space myocardium VTK and
+    fails without it.
+    """
+    subj = resolve_subject(config_path, root, patient_id, data_root, print_config)
+    anatomy_pipeline.world(subj, force=force, check=check)
 
 
 @anatomy.command("model")

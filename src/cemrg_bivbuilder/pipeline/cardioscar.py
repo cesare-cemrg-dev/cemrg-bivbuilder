@@ -162,7 +162,7 @@ def resolve_scar_mesh(subj: Subject) -> Path:
 
     Prefers ``align``'s output when it exists, because a translated mesh is
     only ever written when the translation measurably improved containment.
-    Falls back to the plain world mesh from ``anatomy frame --emit-world-pts``.
+    Falls back to the plain world mesh from ``anatomy world``.
     """
     aligned = subj.paths.myo_mesh_aligned_base.with_suffix(".vtk")
     if aligned.exists():
@@ -173,9 +173,7 @@ def resolve_scar_mesh(subj: Subject) -> Path:
         raise FileNotFoundError(
             f"No world-space myocardium mesh: {world}\n"
             f"Build it with:\n"
-            f"  bivbuilder-anatomy frame -p {subj.patient_id} --emit-world-pts\n"
-            f"then copy the .elem across and `meshtool convert` it to VTK "
-            f"(see docs/runbook_cardioscar.md, step 2)."
+            f"  bivbuilder-anatomy world -p {subj.patient_id}"
         )
     logger.info("Using the world mesh: %s", world.name)
     return world
@@ -459,8 +457,7 @@ def align(subj: Subject, params: CardioscarParams, force: bool = False) -> Path:
     if not mesh_path.exists():
         raise FileNotFoundError(
             f"No world-space myocardium mesh to align: {mesh_path}\n"
-            f"Run `bivbuilder-anatomy frame -p {subj.patient_id} "
-            f"--emit-world-pts` first (runbook step 2)."
+            f"Run `bivbuilder-anatomy world -p {subj.patient_id}` first."
         )
 
     image = sitk.ReadImage(str(seg_path))

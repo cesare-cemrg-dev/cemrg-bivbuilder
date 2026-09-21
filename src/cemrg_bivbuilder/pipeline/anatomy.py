@@ -10,6 +10,8 @@
   ``meshtool convert`` to VTK.
 - ``frame`` — recover the world frame that segsmooth and the INR format drop,
   writing the mesh -> world transform and verifying it against the refined seg.
+- ``world`` — apply that transform to the meshes, producing the world-space
+  ``.pts``/``.elem``/``.vtk`` the cardioscar arm consumes.
 - ``model`` — the biv tet mesh post-processed into a myocardium + valve-plane
   model: extract by element tag, simplify the tag topology, relabel onto a
   project-wide target scheme. The valves are in the extracted set because the
@@ -1203,7 +1205,15 @@ def frame(subj: Subject, force: bool = False, check: bool = True,
     logger.info("  (RAS row 0/1 signs flipped: %s)",
                 "  ".join(f"{v: .6g}" for v in lps_to_ras(affine)[0]))
 
-    if not check and not emit_world_pts:
+    if emit_world_pts:
+        # Kept so the runbook's old incantation still works. The emission is
+        # `world`'s job now, which is why this delegates rather than duplicates.
+        logger.warning("--emit-world-pts is deprecated; run "
+                       "`bivbuilder-anatomy world -p %s` instead.",
+                       subj.patient_id)
+        world(subj, force=force, check=False)
+
+    if not check:
         return out
 
     reference_path = subj.paths.seg_anatomy_refined
@@ -1225,14 +1235,6 @@ def frame(subj: Subject, force: bool = False, check: bool = True,
         if not pts_path.exists():
             continue
         checked += 1
-        if emit_world_pts:
-            from pycemrg_image_analysis.utilities import apply_affine
-            from pycemrg_model_creation.utilities.mesh import read_pts, write_pts
-            world_path = pts_path.with_name(f"{pts_path.stem}_world.pts")
-            write_pts(apply_affine(affine, read_pts(pts_path)), world_path)
-            logger.info("Wrote world-space nodes: %s", world_path.name)
-        if not check:
-            continue
         result = check_mesh_frame(pts_path, affine, reference, factor, role=role)
         centroid = ("n/a (subset of the reference)"
                     if result.centroid_delta_mm is None
@@ -1263,6 +1265,149 @@ def frame(subj: Subject, force: bool = False, check: bool = True,
         if strict:
             raise ValueError(message)
         logger.error("%s", message)
+    return out
+
+
+# --------------------------------------------------------------------- #
+# world — mesh nodes carried into world LPS mm, as CARP text and VTK     #
+# --------------------------------------------------------------------- #
+def _world_failure_message(subj: Subject, failures: list[FrameCheck]) -> str:
+    """The same complaint `frame` makes, for the meshes `world` emitted."""
+    detail = "; ".join(
+        f"{f.mesh} [{f.role}]: {100 * f.hit_after:.1f}% in segmentation "
+        f"(needs {100 * f.min_hit:.0f}%)"
+        + ("" if f.centroid_delta_mm is None
+           else f", centroid delta {f.centroid_delta_mm:.2f} mm "
+                f"(needs <= {MAX_CENTROID_DELTA_MM:g} mm)")
+        for f in failures)
+    return (
+        f"World-space meshes failed verification for {subj.patient_id} "
+        f"({detail}). They were still written, but do not feed them to "
+        "`bivbuilder-scar` — re-run `smooth` and `mesh` first."
+    )
+
+
+def world(subj: Subject, force: bool = False, check: bool = True) -> list[Path]:
+    """Carry the meshes into world LPS millimetres and convert them to VTK.
+
+    The meshes leave `mesh`/`model` pinned to the ``.inr`` array corner in
+    micrometres, which is no coordinate system at all. `frame` composes the
+    affine that fixes that; this applies it, and hands the result to meshtool
+    as VTK, because that is what the cardioscar arm reads
+    (``pipeline.cardioscar.resolve_scar_mesh``).
+
+    Both meshes are carried: the myocardium model because cardioscar consumes
+    it, the heart mesh because it is what you open against the segmentation to
+    see the frame is right.
+
+    The ``.lon`` is deliberately **not** copied across. Fibre vectors are
+    tangent directions, so they would need ``normalise(A[:3,:3] @ v)`` applied;
+    A carries rotation *and* an anisotropic stretch, so a verbatim copy would
+    leave the fibres in the pre-rotation frame while the nodes have moved.
+    Today's ``.lon`` is a placeholder, so nothing is lost by omitting it.
+
+    Returns the world-space ``.vtk`` paths that exist when it finishes.
+    """
+    import shutil
+
+    from pycemrg_image_analysis.utilities import apply_affine, load_image
+    from pycemrg_model_creation.utilities.mesh import read_pts, write_pts
+
+    from cemrg_bivbuilder.pipeline.meshtool import build_meshtool_wrapper
+
+    affine = mesh_world_affine(subj)
+
+    # `model` preserves node coordinates verbatim, so both meshes sit in the
+    # same frame and take the same affine.
+    candidates = [
+        (subj.paths.heart_mesh_base, subj.paths.heart_mesh_world_base, "heart"),
+        (subj.paths.myo_mesh_base, subj.paths.myo_mesh_world_base, "model"),
+    ]
+
+    present: list[tuple[Path, Path, str]] = []
+    pending: list[Path] = []     # world bases still needing a meshtool convert
+    for src, dst, role in candidates:
+        src_pts = src.with_suffix(".pts")
+        if not src_pts.exists():
+            logger.info("No %s mesh at %s; skipping.", role, src_pts.name)
+            continue
+        src_elem = src.with_suffix(".elem")
+        if not src_elem.exists():
+            logger.warning("%s has no %s; skipping the %s mesh.",
+                           src_pts.name, src_elem.name, role)
+            continue
+        present.append((src, dst, role))
+
+        if dst.with_suffix(".vtk").exists() and not force:
+            logger.info("world skip [%s]: %s exists (use --force to rebuild).",
+                        role, dst.with_suffix(".vtk").name)
+            continue
+
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        write_pts(apply_affine(affine, read_pts(src_pts)), dst.with_suffix(".pts"))
+        logger.info("Wrote world-space nodes [%s]: %s",
+                    role, dst.with_suffix(".pts").name)
+        # Connectivity is frame-independent, so the elements come across as-is.
+        shutil.copyfile(src_elem, dst.with_suffix(".elem"))
+        if src.with_suffix(".lon").exists():
+            logger.info("  %s not carried: fibre vectors need the affine "
+                        "applied, not a copy.", src.with_suffix(".lon").name)
+        pending.append(dst)
+
+    if not present:
+        logger.warning("No mesh to carry into world space. Run "
+                       "`bivbuilder-anatomy mesh` (and `model`) first.")
+        return []
+
+    if pending:
+        try:
+            meshtool = build_meshtool_wrapper(subj, logger)
+        except (ValueError, FileNotFoundError) as exc:
+            logger.warning(
+                "No meshtool available, so the CARP text meshes were written "
+                "but not converted: %s", exc)
+            for base in pending:
+                logger.warning(
+                    "  meshtool convert -imsh=%s -omsh=%s "
+                    "-ifmt=carp_txt -ofmt=vtk", base, base)
+        else:
+            for base in pending:
+                # Extension-less base paths: the wrapper derives its expected
+                # output with with_suffix, which REPLACES a suffix, so passing
+                # <name>.pts here would look for <name>.vtk beside a mesh
+                # meshtool wrote as <name>.pts.vtk.
+                meshtool.convert(input_mesh_path=base, output_mesh_path=base,
+                                 ifmt="carp_txt", ofmt="vtk")
+
+    if check:
+        reference_path = subj.paths.seg_anatomy_refined
+        if not reference_path.exists():
+            logger.warning("No refined segmentation at %s; skipping "
+                           "verification.", reference_path)
+        else:
+            reference = load_image(reference_path)
+            factor = rescale_factor(subj.paths.heart_mesh_parfile)
+            failures: list[FrameCheck] = []
+            for src, _dst, role in present:
+                result = check_mesh_frame(src.with_suffix(".pts"), affine,
+                                          reference, factor, role=role)
+                centroid = ("n/a (subset of the reference)"
+                            if result.centroid_delta_mm is None
+                            else f"{result.centroid_delta_mm:.2f} mm")
+                logger.info("%s [%s]: %d nodes, in-segmentation %.1f%% -> "
+                            "%.1f%%, centroid delta %s, bbox delta %s mm",
+                            result.mesh, result.role, result.nodes,
+                            100 * result.hit_before, 100 * result.hit_after,
+                            centroid, [round(v, 2) for v in result.bbox_delta_mm])
+                if not result.passed():
+                    failures.append(result)
+            if failures:
+                raise ValueError(_world_failure_message(subj, failures))
+
+    out = [dst.with_suffix(".vtk") for _src, dst, _role in present
+           if dst.with_suffix(".vtk").exists()]
+    for path in out:
+        logger.info("world done: %s", path)
     return out
 
 

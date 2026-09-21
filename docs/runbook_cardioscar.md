@@ -56,24 +56,24 @@ A `--` there means the mode has not run yet.
 
 ## 3. Build the world-space mesh
 
+Run this after `bivbuilder-anatomy model`.
+
 ```shell
-MDIR=$ROOT_DIR/$ID/anatomy/model/refined
-
-bivbuilder-anatomy frame -r $ROOT_DIR -p $ID --emit-world-pts
-
-cp $MDIR/${ID}_myo.elem $MDIR/${ID}_myo_world.elem
-( cd $MDIR && meshtool convert \
-    -imsh=${ID}_myo_world -ifmt=carp_txt \
-    -omsh=${ID}_myo_world -ofmt=vtk )
-
-# cp $MDIR/${ID}_myo.lon $MDIR/${ID}_myo_world.lon
-# unsure: .lon is a placeholder, there are no fibres yet. Nothing downstream reads it.
+bivbuilder-anatomy world -r $ROOT_DIR -p $ID
 ```
 
-No `-scale`.
-The transform already emits millimetres.
+This writes `<id>_myo_world.{pts,elem,vtk}` and
+`<id>_heart_mesh_world.{pts,elem,vtk}`.
+No `-scale` anywhere: the transform already emits millimetres.
 
-> `frame` prints `in-segmentation X% -> Y%` per mesh. The `[model]` line should land at 86.3–92.8%.
+The `.lon` is not carried across.
+Fibre vectors are tangent directions, so they need `normalise(A[:3,:3] @ v)`
+applied, not a copy — the affine carries rotation and an anisotropic stretch.
+Today's `.lon` is a placeholder, so nothing is lost.
+
+> `world` prints `in-segmentation X% -> Y%` per mesh. The `[model]` line should land at 86.3–92.8%, `[heart]` at 90% or better.
+
+Add `--force` to rebuild, `--no-check` to skip the verification.
 
 ## 4. Set the flip, once per subject
 
@@ -357,6 +357,8 @@ Every `<id>_myo.elem` in this cohort carries exactly tags `{1, 2}`.
 ## A9. Per-subject files
 
 ```
+<subject>/anatomy/heart_mesh/
+    <id>_heart_mesh_world.{pts,elem,vtk}          step 3      <- the ParaView check mesh
 <subject>/anatomy/model/refined/
     <id>_myo.{pts,elem,lon,vtk}                   bivbuilder-anatomy model
     <id>_myo_world.{pts,elem,vtk}                 step 3      <- the mesh used from step 7 on

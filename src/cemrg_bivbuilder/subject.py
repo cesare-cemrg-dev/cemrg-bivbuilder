@@ -155,6 +155,11 @@ class SubjectPaths:
     # mesh to the .inr array corner, and the INR header carries no origin or
     # orientation, so without this the mesh has no relation to the image.
     mesh_to_world: Path                # <heart_mesh_dir>/<id>_heart_mesh_to_world.txt
+    # The heart mesh with its nodes carried into world LPS mm by
+    # `anatomy world`. No consumer downstream -- it is the artefact you open in
+    # ParaView against the segmentation to see the frame is right. Derived from
+    # heart_mesh_base (+ "_world"), like its myo counterpart below.
+    heart_mesh_world_base: Path        # <heart_mesh_dir>/<id>_heart_mesh_world
 
     # 06 myocardium model (anatomy model) -- the biv tet mesh post-processed
     # into a myocardium-only model. `model_dir` is the ROOT handed to
@@ -165,7 +170,7 @@ class SubjectPaths:
     myo_mesh_dir: Path                 # <model_dir>/refined/
     myo_mesh_base: Path                # <myo_mesh_dir>/<id>_myo  (basename, no ext)
     # The same model with its nodes carried into world LPS mm by
-    # `anatomy frame --emit-world-pts`. This is the mesh cardioscar consumes:
+    # `anatomy world`. This is the mesh cardioscar consumes:
     # it is the only one in the LGE's own coordinate system. Derived from
     # myo_mesh_base (+ "_world") rather than given its own template, so the two
     # cannot drift apart.
@@ -408,6 +413,7 @@ class Subject:
             heart_mesh_base=heart_mesh_dir / heart_mesh_name,
             heart_mesh_parfile=heart_mesh_dir / f"{heart_mesh_name}.par",
             mesh_to_world=heart_mesh_dir / f"{heart_mesh_name}_to_world.txt",
+            heart_mesh_world_base=heart_mesh_dir / f"{heart_mesh_name}_world",
             model_dir=model_dir,
             myo_mesh_dir=myo_mesh_dir,
             myo_mesh_base=myo_mesh_dir / myo_mesh_name,
