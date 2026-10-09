@@ -333,17 +333,51 @@ def biv(root, config_path, patient_id, data_root, print_config) -> None:
     SurfaceLogic(ctx.meshtool(), ctx.labels).run_biv_mesh_extraction(paths=paths)
 
 
+def _write_uvc_vtu(carp, paths) -> None:
+    """Write uvc.vtu and laplace.vtu into the UVC output directory.
+
+    For viewing only: `fibres` reads the Laplace .dat files, never these. The
+    pairing matches cemrg-heartbuilder (FourChamberModeler.py:159-167).
+
+    Runs GlVTKConvert through the runner rather than
+    `CarpWrapper.gl_vtk_convert`: GlVTKConvert appends `.vtu` to `-o`, and the
+    wrapper checks for the bare `-o` stem, which never exists.
+    """
+    from pycemrg_model_creation.tools import outputs_for
+
+    outputs = outputs_for(paths.biv_mesh, paths.output_dir)
+    groups = {
+        "uvc": (outputs.uvc_phi, outputs.uvc_z, outputs.uvc_ven, outputs.uvc_rho),
+        "laplace": (outputs.sol_apba, outputs.sol_rvendo,
+                    outputs.sol_endoepi, outputs.sol_lvendo),
+    }
+    for stem, node_data in groups.items():
+        output = paths.output_dir / stem
+        cmd = ["GlVTKConvert", "-m", str(paths.biv_mesh), "-o", str(output)]
+        for data in node_data:
+            cmd.extend(["-n", str(data)])
+        cmd.append("--trim-names")
+        logger.info("Writing %s.vtu", output)
+        carp.runner.run(cmd, expected_outputs=[output.with_suffix(".vtu")])
+
+
 @cli.command("uvc")
 @anchor_options
 @click.option("--np", "n_procs", default=1, type=int,
               help="Processors for mguvc.")
-def uvc(root, config_path, patient_id, data_root, print_config, n_procs) -> None:
+@click.option("--vtu", "write_vtu", is_flag=True,
+              help="Also write uvc.vtu and laplace.vtu for viewing "
+                   "(about 440 MB each; nothing downstream reads them).")
+def uvc(root, config_path, patient_id, data_root, print_config, n_procs,
+        write_vtu) -> None:
     """Solve the Universal Ventricular Coordinates on the BiV submesh.
 
     Writes the four UVC fields and the four Laplace solutions into
     <anatomy>/model/uvc/BiV/uvc/. An existing output directory is moved aside
     rather than deleted -- mguvc prompts interactively if it finds one, and
     that prompt would hang an unattended run.
+
+    With --vtu, also writes uvc.vtu and laplace.vtu there for viewing.
     """
     from pycemrg_model_creation.logic import UvcLogic
 
@@ -356,9 +390,12 @@ def uvc(root, config_path, patient_id, data_root, print_config, n_procs) -> None
     logger.info("Mesh: %s  (LV tag %d, RV tag %d)", paths.biv_mesh, lv_tag, rv_tag)
     logger.info("Output: %s", paths.output_dir)
 
-    UvcLogic(ctx.carp()).run_ventricular_uvc_calculation(
+    carp = ctx.carp()
+    UvcLogic(carp).run_ventricular_uvc_calculation(
         paths=paths, lv_tag=lv_tag, rv_tag=rv_tag, np=n_procs,
     )
+    if write_vtu:
+        _write_uvc_vtu(carp, paths)
 
 
 @cli.command("fibres")
