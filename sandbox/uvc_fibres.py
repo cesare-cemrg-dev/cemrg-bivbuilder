@@ -8,9 +8,11 @@ that caused it and you can re-run that stage alone:
     python sandbox/uvc_fibres.py biv      -r $ROOT_DIR -p $PATIENTID
     python sandbox/uvc_fibres.py uvc      -r $ROOT_DIR -p $PATIENTID
     python sandbox/uvc_fibres.py fibres   -r $ROOT_DIR -p $PATIENTID
+    python sandbox/uvc_fibres.py scar-dat -r $ROOT_DIR -p $PATIENTID
 
 `biv_submesh` is an alias for `biv`. The degenerate-fibre correction is not
-optional: `fibres` always runs it.
+optional: `fibres` always runs it. `scar-dat` needs only `biv` and cardioscar's
+`zero`; it does not depend on `uvc` or `fibres`.
 
 Input is `bivbuilder-anatomy model`'s output, `<anatomy>/model/refined/<id>_myo`.
 That mesh must carry the valve planes as well as the myocardium -- `SurfaceLogic`
@@ -28,9 +30,11 @@ Not promoted into `pipeline/` yet -- Rule of Three, this is its first use.
 from __future__ import annotations
 
 import logging
+import re
 from pathlib import Path
 
 import click
+import numpy as np
 from pycemrg.core.logs import setup_logging
 from pycemrg.data import LabelManager
 from pycemrg.system import CarpRunner, CommandRunner
@@ -437,6 +441,125 @@ def fibres(root, config_path, patient_id, data_root, print_config,
         paths=paths, angles=angles, fibre_type=fibre_type,
     )
     logic.correct_ventricular_fibres(paths=paths)
+
+
+# --------------------------------------------------------------------- #
+# scar-dat: cardioscar's per-node field onto the BiV submesh             #
+# --------------------------------------------------------------------- #
+# Legacy VTK BINARY is big-endian. Only float arrays are mapped; elemTag (int)
+# is cell data and is never a candidate.
+_VTK_FLOAT = {b"float": ">f4", b"double": ">f8"}
+
+
+def _carp_count(path: Path) -> int:
+    """The count on line 1 of a CARP .pts/.elem."""
+    with path.open() as handle:
+        return int(handle.readline().split()[0])
+
+
+def _vtk_point_fields(vtk_path: Path) -> tuple[int, dict[str, np.ndarray]]:
+    """POINTS count and every float point array of a legacy BINARY VTK.
+
+    Reads both forms cardioscar writes: `SCALARS name type` + `LOOKUP_TABLE`,
+    and `FIELD` entries (`name 1 N type`). Multi-component arrays are skipped.
+    """
+    buf = vtk_path.read_bytes()
+    if b"\nBINARY\n" not in buf[:256]:
+        raise click.ClickException(f"{vtk_path} is not a legacy BINARY VTK.")
+    n_points = int(re.search(rb"\nPOINTS (\d+) ", buf).group(1))
+
+    start = buf.index(b"\nPOINT_DATA ")
+    patterns = (
+        rb"SCALARS (\w+) (float|double)[^\n]*\nLOOKUP_TABLE \w+\n",
+        rb"\n(\w+) 1 %d (float|double)\n" % n_points,
+    )
+    fields = {}
+    for pattern in patterns:
+        for m in re.finditer(pattern, buf[start:]):
+            fields[m.group(1).decode()] = np.frombuffer(
+                buf, _VTK_FLOAT[m.group(2)], n_points, start + m.end()
+            )
+    return n_points, fields
+
+
+@cli.command("scar-dat")
+@anchor_options
+@click.option("--force", is_flag=True,
+              help="Overwrite existing .dat files.")
+def scar_dat(root, config_path, patient_id, data_root, print_config,
+             force) -> None:
+    """Write the cardioscar LGE field onto the BiV submesh as per-node .dat.
+
+    Reads `scar/<id>_myo_scar_lge_masked_lvfield.vtk` (the output of `zero`)
+    and writes one `<vtk-stem>_<array>.dat` per float point array into
+    BiV/scar/, one value per BiV node.
+
+    Maps BY NODE INDEX, `biv_field = myo_field[BiV.nod]`, not by coordinates:
+    the scar VTK, `_myo`, `_myo_world` and `_myo_world_aligned` share one node
+    order, and BiV.nod indexes into it. The guards below are what make that
+    claim safe -- a scar VTK from a previous mesh would map without error.
+    """
+    from cemrg_bivbuilder.pipeline.cardioscar import scar_mesh_lvfield
+
+    ctx = _context(config_path, root, patient_id, data_root, print_config)
+    _require_biv_submesh(ctx)
+
+    scar_vtk = scar_mesh_lvfield(ctx.subj, "lge")
+    if not scar_vtk.exists():
+        raise click.ClickException(
+            f"No scar field at {scar_vtk}. Run `bivbuilder-scar apply` and "
+            f"`bivbuilder-scar zero -p {ctx.subj.patient_id}` first."
+        )
+
+    biv_mesh = ctx.uvc.biv_mesh
+    nod_path = biv_mesh.index.nod
+    if not nod_path.exists():
+        raise click.ClickException(f"No {nod_path}. Re-run `biv`.")
+    nod = np.fromfile(nod_path, dtype=np.int64)
+
+    n_myo = _carp_count(ctx.mesh.pts)
+    n_biv = _carp_count(biv_mesh.pts)
+    if nod.size != n_biv:
+        raise click.ClickException(
+            f"{nod_path.name} has {nod.size} entries but {biv_mesh.pts.name} "
+            f"has {n_biv} nodes. The index map does not belong to this mesh."
+        )
+    if nod.min() < 0 or nod.max() >= n_myo:
+        raise click.ClickException(
+            f"{nod_path.name} indexes {nod.min()}..{nod.max()}, outside the "
+            f"{n_myo} nodes of {ctx.mesh.pts.name}."
+        )
+
+    n_points, fields = _vtk_point_fields(scar_vtk)
+    if n_points != n_myo:
+        raise click.ClickException(
+            f"{scar_vtk.name} has {n_points} points but {ctx.mesh.pts.name} "
+            f"has {n_myo}. The scar field is from a different mesh; re-run "
+            f"cardioscar `apply` and `zero` on the current model."
+        )
+    if not fields:
+        raise click.ClickException(f"No float point arrays in {scar_vtk}.")
+
+    out_dir = biv_mesh.pts.parent / "scar"
+    outputs = {name: out_dir / f"{scar_vtk.stem}_{name}.dat" for name in fields}
+    existing = [p.name for p in outputs.values() if p.exists()]
+    if existing and not force:
+        raise click.ClickException(
+            f"Already written in {out_dir}: {existing}. Use --force to overwrite."
+        )
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    logger.info("Scar field: %s  (%d points)", scar_vtk, n_points)
+    logger.info("Index map:  %s  (%d BiV nodes)", nod_path, n_biv)
+    for name, field in fields.items():
+        biv_field = field[nod]
+        n_nan = int(np.isnan(biv_field).sum())
+        if n_nan:
+            logger.warning("%s: %d NaN values on the BiV nodes", name, n_nan)
+        np.savetxt(outputs[name], biv_field, fmt="%.8g")
+        logger.info("Wrote %s  (min %.4g, max %.4g, mean %.4g)",
+                    outputs[name], np.nanmin(biv_field),
+                    np.nanmax(biv_field), np.nanmean(biv_field))
 
 
 if __name__ == "__main__":
