@@ -5,6 +5,7 @@ Four supervised stages behind a required MODE, so a failure stops at the stage
 that caused it and you can re-run that stage alone:
 
     python sandbox/uvc_fibres.py surfaces -r $ROOT_DIR -p $PATIENTID
+    python sandbox/uvc_fibres.py split    -r $ROOT_DIR -p $PATIENTID  # only if surfaces finds too few components
     python sandbox/uvc_fibres.py biv      -r $ROOT_DIR -p $PATIENTID
     python sandbox/uvc_fibres.py uvc      -r $ROOT_DIR -p $PATIENTID
     python sandbox/uvc_fibres.py fibres   -r $ROOT_DIR -p $PATIENTID
@@ -306,15 +307,126 @@ def surfaces(root, config_path, patient_id, data_root, print_config) -> None:
     not yet what mguvc reads.
     """
     from pycemrg_model_creation.logic import SurfaceLogic
+    from pycemrg_model_creation.logic.surfaces import SurfaceIdentificationError
 
     ctx = _context(config_path, root, patient_id, data_root, print_config)
     _require_model_mesh(ctx)
 
     logger.info("Source mesh: %s", ctx.mesh)
     logger.info("Output root: %s", ctx.out_root)
-    SurfaceLogic(ctx.meshtool(), ctx.labels).run_ventricular_extraction(
-        paths=ctx.ventricular
-    )
+    try:
+        SurfaceLogic(ctx.meshtool(), ctx.labels).run_ventricular_extraction(
+            paths=ctx.ventricular
+        )
+    except SurfaceIdentificationError:
+        # The library's message gives the mesh_cli command with full paths;
+        # this is the same split, resolved from the Subject.
+        logger.error(
+            "To accept the edge-adjacency split here: "
+            "python sandbox/uvc_fibres.py split -r <root> -p %s "
+            "(add --surface septum if the failing surface is septum.surf), "
+            "then re-run surfaces.",
+            ctx.subj.patient_id,
+        )
+        raise
+
+
+@cli.command("split")
+@anchor_options
+@click.option("--surface", "which", type=click.Choice(["epi_endo", "septum"]),
+              default="epi_endo", show_default=True,
+              help="Which extracted surface to split.")
+@click.option("--epi", type=int, default=None,
+              help="Part number of the epicardium (e.g. 0 for epi_endo_cc.part0).")
+@click.option("--lv-endo", type=int, default=None,
+              help="Part number of the LV endocardium.")
+@click.option("--rv-endo", type=int, default=None,
+              help="Part number of the RV endocardium.")
+def split(root, config_path, patient_id, data_root, print_config,
+          which, epi, lv_endo, rv_endo) -> None:
+    """Accept the edge-adjacency split of an extracted surface.
+
+    Run this after `surfaces` fails with "Expected N connected components",
+    and after you have inspected `BiV/tmp/<surface>_topology.vtk`. It writes
+    the parts `surfaces` reads, plus `<surface>_cc.split.json`. `surfaces`
+    then uses these parts for as long as the surface it extracts matches the
+    one split here, and ignores them (with a warning) when it does not.
+
+    `--surface` picks epi_endo (the default; 3 parts needed) or septum
+    (2 parts needed).
+
+    `--epi/--lv-endo/--rv-endo` (all three or none, epi_endo only) record
+    which part is which in the sidecar, and `surfaces` then uses them instead
+    of its geometric test. Use them when that test names the wrong part as
+    epicardium.
+    """
+    from pycemrg_model_creation.utilities.mesh import write_accepted_split
+    from pycemrg_model_creation.utilities.topology import SurfaceRoles
+
+    role_args = (epi, lv_endo, rv_endo)
+    roles = None
+    if any(r is not None for r in role_args):
+        if None in role_args:
+            raise click.UsageError("Give all of --epi, --lv-endo and --rv-endo, or none.")
+        try:
+            roles = SurfaceRoles(epi=epi, lv_endo=lv_endo, rv_endo=rv_endo)
+        except ValueError as exc:
+            raise click.UsageError(str(exc)) from exc
+        if which != "epi_endo":
+            raise click.UsageError("Surface roles apply to --surface epi_endo only.")
+
+    ctx = _context(config_path, root, patient_id, data_root, print_config)
+    paths = ctx.ventricular
+    # (stem, parts base, parts needed) -- the same pairs SurfaceLogic uses.
+    stem, base, expect = {
+        "epi_endo": (paths.epi_endo_combined, paths.epi_endo_cc_base, 3),
+        "septum": (paths.septum_raw, paths.septum_cc_base, 2),
+    }[which]
+    surface = Path(f"{stem}.surf")
+    neubc = Path(f"{stem}.neubc")
+    if not surface.exists():
+        raise click.ClickException(
+            f"No {surface}. Run `surfaces` first; it extracts the surface "
+            f"this mode splits."
+        )
+
+    try:
+        result = write_accepted_split(
+            surface_path=surface,
+            pts_path=ctx.mesh.pts,
+            base=base,
+            neubc_path=neubc,
+            expect=expect,
+            roles=roles,
+        )
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
+
+    role_of = {}
+    if roles is not None:
+        role_of = {roles.epi: "EPI", roles.lv_endo: "LV_ENDO", roles.rv_endo: "RV_ENDO"}
+    for number, component in enumerate(result.components):
+        tags = result.tags[component.triangles]
+        counts = {int(t): int((tags == t).sum()) for t in np.unique(tags)}
+        logger.info(
+            "%s: %d triangles, tags %s%s",
+            component.name, component.n_triangles, counts,
+            f" -> {role_of[number]}" if number in role_of else "",
+        )
+
+    # A node shared by two parts is harmless unless both parts become mguvc
+    # boundary inputs (base, lvendo, rvendo, rvsept); epi is derived.
+    for component in result.components:
+        for other, shared in component.shared_with.items():
+            other_name = result.components[other].name
+            if component.name < other_name:
+                logger.warning(
+                    "%s and %s share %d pinch nodes. Check which surfaces "
+                    "these become before relying on the UVCs.",
+                    component.name, other_name, len(shared),
+                )
+
+    logger.info("Accepted split written. Re-run `surfaces`.")
 
 
 @cli.command("biv")
