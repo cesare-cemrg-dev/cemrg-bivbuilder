@@ -591,6 +591,9 @@ class CardioscarParams:
     mc_samples: int = 10
     # -- train + apply
     use_cpu: bool = False              # passes --cpu to both
+    # Passes --deterministic to both: repeatable GPU runs. Needs a local
+    # cardioscar that has the flag (not the 0.3.0 Docker image).
+    deterministic: bool = False
     # -- zero
     lv_tag: int = 1                    # model_labels.yaml: LV_myo -> 1
     # -- align

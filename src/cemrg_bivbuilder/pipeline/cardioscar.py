@@ -207,6 +207,23 @@ class Backend:
         return [*self.argv_prefix, sub, *args]
 
 
+def _deterministic_flag(params: CardioscarParams, backend: Backend) -> list[str]:
+    """``--deterministic`` when asked for; refuses the Docker image.
+
+    The 0.3.0 image has no such flag and would stop on an unknown option, so
+    say why here instead.
+    """
+    if not params.deterministic:
+        return []
+    if backend.name != "local":
+        raise RuntimeError(
+            "cardioscar.deterministic needs a local cardioscar with the "
+            "--deterministic flag; set cardioscar_dir to its env's bin/ "
+            f"(the {params.docker_image} image has no such flag)."
+        )
+    return ["--deterministic"]
+
+
 def _backend(subj: Subject, params: CardioscarParams) -> Backend:
     """Local when ``cardioscar_dir`` is configured, else Docker."""
     if subj.cardioscar_dir is not None:
@@ -825,12 +842,14 @@ def train(subj: Subject, params: CardioscarParams, arm: str | None = None,
         })
         if params.use_cpu:
             args.append("--cpu")
+        args += _deterministic_flag(params, backend)
 
         logger.info("train [%s]: %s -> %s (minutes)", one, data.name, out.name)
         runner.run(backend.command("train", *args), expected_outputs=[out],
                    env=backend.env)
         written.append(out)
-    _record_run(subj, params, "train", todo, use_cpu=params.use_cpu)
+    _record_run(subj, params, "train", todo, use_cpu=params.use_cpu,
+                deterministic=params.deterministic)
     return written
 
 
@@ -895,6 +914,7 @@ def apply(subj: Subject, params: CardioscarParams, arm: str | None = None,
         ]
         if params.use_cpu:
             args.append("--cpu")
+        args += _deterministic_flag(params, backend)
 
         logger.info("apply [%s]: %s -> %s", one, weights.name, out.name)
         runner.run(backend.command("apply", *args), expected_outputs=[out],
@@ -902,7 +922,8 @@ def apply(subj: Subject, params: CardioscarParams, arm: str | None = None,
         _report_fields(out, arm=one)
         written.append(out)
     _record_run(subj, params, "apply", todo, mesh=mesh.name,
-                mc_samples=params.mc_samples, use_cpu=params.use_cpu)
+                mc_samples=params.mc_samples, use_cpu=params.use_cpu,
+                deterministic=params.deterministic)
     return written
 
 

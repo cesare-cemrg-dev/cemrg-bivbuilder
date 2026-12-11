@@ -6,6 +6,7 @@ Override patient_id with --patient-id.
 import argparse
 import logging
 import os
+import dataclasses
 from pathlib import Path
 
 import yaml
@@ -340,6 +341,7 @@ def load_cardioscar_params(config_path: Path | None = None) -> CardioscarParams:
         hidden_layers=_opt_int("hidden_layers"),
         mc_samples=int(cs.get("mc_samples", base.mc_samples)),
         use_cpu=bool(cs.get("use_cpu", base.use_cpu)),
+        deterministic=bool(cs.get("deterministic", base.deterministic)),
         lv_tag=int(cs.get("lv_tag", base.lv_tag)),
         min_align_gain=float(cs.get("min_align_gain", base.min_align_gain)),
     )
@@ -369,22 +371,14 @@ def cardioscar_params_from_cli(config_path: Path | str,
     elif include_bloodpool is False:
         labels = tuple(v for v in labels if v != 1)
 
-    return CardioscarParams(
-        docker_image=base.docker_image,
-        arms=base.arms,
+    # replace() keeps every config field; only this run's flags override.
+    # (A field-by-field rebuild silently dropped any field not listed.)
+    return dataclasses.replace(
+        base,
         mask_labels=labels,
-        slice_axis=base.slice_axis,
-        exclude_zero_intensity=base.exclude_zero_intensity,
-        min_retained_nodes=base.min_retained_nodes,
-        min_retained_fraction=base.min_retained_fraction,
-        max_epochs=base.max_epochs,
-        batch_size=base.batch_size,
-        hidden_size=base.hidden_size,
-        hidden_layers=base.hidden_layers,
         mc_samples=mc_samples if mc_samples is not None else base.mc_samples,
         use_cpu=base.use_cpu or use_cpu,
         lv_tag=lv_tag if lv_tag is not None else base.lv_tag,
-        min_align_gain=base.min_align_gain,
     )
 
 

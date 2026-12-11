@@ -168,12 +168,16 @@ _SCAR_TRAIN: list[ConfigKey] = [
     ConfigKey("cardioscar.hidden_size", None, "neurons per hidden layer"),
     ConfigKey("cardioscar.hidden_layers", None, "number of hidden layers"),
     ConfigKey("cardioscar.use_cpu", False, "force CPU for train and apply"),
+    ConfigKey("cardioscar.deterministic", False,
+              "repeatable GPU runs (local cardioscar with --deterministic only)"),
 ]
 _SCAR_APPLY: list[ConfigKey] = [
     ConfigKey("cardioscar_dir", None, "dir holding the cardioscar binary; unset = Docker"),
     ConfigKey("cardioscar.docker_image", "cemrg/cardioscar:0.3.0", "fallback image (pin by digest)"),
     ConfigKey("cardioscar.mc_samples", 10, "MC dropout samples for uncertainty"),
     ConfigKey("cardioscar.use_cpu", False, "force CPU for train and apply"),
+    ConfigKey("cardioscar.deterministic", False,
+              "repeatable GPU runs (local cardioscar with --deterministic only)"),
 ]
 _SCAR_ZERO: list[ConfigKey] = [
     ConfigKey("cardioscar.lv_tag", 1, "element tag meaning LV myocardium"),
