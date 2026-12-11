@@ -28,12 +28,13 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
 from pycemrg.system import CommandRunner
+
+from cemrg_bivbuilder.pipeline.docker import docker_user_args
 
 from cemrg_bivbuilder.subject import (
     AnatomyParams,
@@ -119,7 +120,7 @@ def segment(subj: Subject, params: AnatomyParams, force: bool = False,
 
     cmd = [
         "docker", "run", "--rm",
-        "--user", f"{os.getuid()}:{os.getgid()}",
+        *docker_user_args(),
         "-v", f"{subject_root}:/data",
         "-v", f"{cache_dir}:/.cache/cardio_form",
     ]

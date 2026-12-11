@@ -35,6 +35,8 @@ from pathlib import Path
 
 from pycemrg.system import CommandRunner
 
+from cemrg_bivbuilder.pipeline.docker import docker_user_args
+
 from cemrg_bivbuilder.subject import (
     SCAR_ARMS,
     CardioscarParams,
@@ -248,7 +250,7 @@ def _backend(subj: Subject, params: CardioscarParams) -> Backend:
 
     prefix = (
         "docker", "run", "--rm",
-        "--user", f"{os.getuid()}:{os.getgid()}",
+        *docker_user_args(),
         "-v", f"{subj.paths.subject_dir}:{_CONTAINER_SUBJECT}",
         params.docker_image,
     )

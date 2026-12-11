@@ -16,11 +16,12 @@ one from the image. They converge downstream at ``register``.
 from __future__ import annotations
 
 import logging
-import os
 from pathlib import Path
 
 from pycemrg.assets import AssetManager
 from pycemrg.system import CommandRunner
+
+from cemrg_bivbuilder.pipeline.docker import docker_user_args
 
 from cemrg_bivbuilder.core import flip_content
 from cemrg_bivbuilder.io import load_nib_image, save_nib_image
@@ -139,7 +140,7 @@ def segment(subj: Subject, params: LgeParams, force: bool = False,
     # lge/ folder and the weights, never the anatomy or mesh outputs.
     cmd = [
         "docker", "run", "--rm",
-        "--user", f"{os.getuid()}:{os.getgid()}",
+        *docker_user_args(),
         "-v", f"{subj.paths.lge_dir}:{_CONTAINER_INPUT}",
         "-v", f"{subj.paths.lge_dir}:{_CONTAINER_OUTPUT}",
         "-v", f"{model_dir}:{_CONTAINER_MODELS}",
