@@ -443,6 +443,27 @@ def _lv_points(mesh, lv_tag: int):
 # --------------------------------------------------------------------- #
 # align                                                                  #
 # --------------------------------------------------------------------- #
+def cap_through_plane(offset, direction, cap_mm: float):
+    """Limit the part of ``offset`` along the LGE slice normal to ``cap_mm``.
+
+    The LV centroid of a short LGE stack (5 to 6 thick slices) is not the
+    centroid of the whole mesh LV, so the through-plane part of the centroid
+    offset can be an artefact: Stanford 2026-12-14, 0331f/03337/03300 moved
+    24 to 43 mm through-plane (median of all cases 3.8 mm) and the scar maps
+    changed a lot. The in-plane part is kept as it is. ``cap_mm`` <= 0 turns
+    the cap off. Returns (offset, through-plane mm before the cap, capped).
+    """
+    import numpy as np
+
+    offset = np.asarray(offset, dtype=float)
+    normal = np.asarray(direction, dtype=float).reshape(3, 3)[:, 2]
+    normal = normal / np.linalg.norm(normal)
+    through = float(offset @ normal)
+    if cap_mm <= 0 or abs(through) <= cap_mm:
+        return offset, abs(through), False
+    return offset - (through - np.sign(through) * cap_mm) * normal, abs(through), True
+
+
 def align(subj: Subject, params: CardioscarParams, force: bool = False) -> Path:
     """Measure the mesh-to-LGE offset, then translate only if that helps.
 
@@ -516,6 +537,12 @@ def align(subj: Subject, params: CardioscarParams, force: bool = False) -> Path:
     distance = float(np.linalg.norm(offset))
     logger.info("  LV centroid offset %.1f mm  %s",
                 distance, np.round(offset, 2).tolist())
+    offset, through, capped = cap_through_plane(
+        offset, image.GetDirection(), params.max_align_through_plane_mm)
+    if capped:
+        logger.info("  through-plane part %.1f mm capped to %.1f mm",
+                    through, params.max_align_through_plane_mm)
+        distance = float(np.linalg.norm(offset))
 
     moved = points + offset
     after = containment(image, array, moved, labels)
@@ -529,6 +556,9 @@ def align(subj: Subject, params: CardioscarParams, force: bool = False) -> Path:
         containment_after=round(after, 4),
         containment_gain_points=round(gain, 4),
         min_align_gain=params.min_align_gain,
+        through_plane_mm=round(through, 4),
+        max_align_through_plane_mm=params.max_align_through_plane_mm,
+        through_plane_capped=capped,
     )
 
     if gain < params.min_align_gain:

@@ -601,6 +601,9 @@ class CardioscarParams:
     # worth the second mesh on disk, so align reverts. Zero would keep a
     # translation that changed nothing measurable.
     min_align_gain: float = 1.0
+    # Largest translation along the LGE slice normal (mm); <= 0 turns it off.
+    # See pipeline.cardioscar.cap_through_plane.
+    max_align_through_plane_mm: float = 10.0
 
 
 # --------------------------------------------------------------------- #

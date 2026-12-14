@@ -245,3 +245,18 @@ def test_run_sidecar_keeps_earlier_modes(local_subject, params, runner,
 
     recorded = json.loads(local_subject.paths.scar_run_sidecar.read_text())
     assert set(recorded) == {"prepare", "train"}
+
+
+def test_cap_through_plane_keeps_in_plane_part():
+    import numpy as np
+    from cemrg_bivbuilder.pipeline.cardioscar import cap_through_plane
+    # slice normal along z (identity direction)
+    eye = (1, 0, 0, 0, 1, 0, 0, 0, 1)
+    off, th, capped = cap_through_plane([3.0, 4.0, -40.0], eye, 10.0)
+    assert capped and th == 40.0
+    np.testing.assert_allclose(off, [3.0, 4.0, -10.0])
+    off, th, capped = cap_through_plane([3.0, 4.0, 5.0], eye, 10.0)
+    assert not capped
+    np.testing.assert_allclose(off, [3.0, 4.0, 5.0])
+    off, _, capped = cap_through_plane([0.0, 0.0, 40.0], eye, 0.0)  # 0 = off
+    assert not capped and off[2] == 40.0

@@ -143,6 +143,8 @@ _SCAR_ALIGN: list[ConfigKey] = [
     ConfigKey("cardioscar.lv_tag", 1, "element tag meaning LV myocardium"),
     ConfigKey("cardioscar.min_align_gain", 1.0,
               "containment points a translation must win to be kept"),
+    ConfigKey("cardioscar.max_align_through_plane_mm", 10.0,
+              "largest align shift along the LGE slice normal (mm); 0 = off"),
 ]
 _SCAR_MASK: list[ConfigKey] = [
     ConfigKey("flip_lge", False, "LGE upside-down; flip axis 2", scope="subject"),

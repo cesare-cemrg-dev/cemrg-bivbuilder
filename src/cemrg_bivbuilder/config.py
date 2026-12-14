@@ -344,6 +344,8 @@ def load_cardioscar_params(config_path: Path | None = None) -> CardioscarParams:
         deterministic=bool(cs.get("deterministic", base.deterministic)),
         lv_tag=int(cs.get("lv_tag", base.lv_tag)),
         min_align_gain=float(cs.get("min_align_gain", base.min_align_gain)),
+        max_align_through_plane_mm=float(cs.get(
+            "max_align_through_plane_mm", base.max_align_through_plane_mm)),
     )
 
 

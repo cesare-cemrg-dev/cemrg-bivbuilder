@@ -287,6 +287,7 @@ A cohort-wide LV-centroid translation lifts the median containment from 51.3% to
 The mesh LV spans the whole ventricle while the segmentation labels a dozen thick slices, so the two centroids are not equivalent landmarks.
 
 `align` therefore decides per subject: measure, translate, measure again, keep only if containment improved by `cardioscar.min_align_gain` points.
+The part of the shift along the LGE slice normal is capped at `cardioscar.max_align_through_plane_mm` (default 10 mm; 0 turns it off): with a short LGE stack the centroid offset can slide the mesh 2 to 4 cm through-plane, which is an artefact (Stanford 2026-12-14: 0331f, 03337, 03300).
 That keeps the 12 and drops the 5 with no cohort-level judgement call.
 
 Containment cannot reach 100%.
