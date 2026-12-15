@@ -213,7 +213,7 @@ def test_apply_without_weights_names_train(local_subject, params, runner,
 def test_missing_world_mesh_names_the_frame_command(local_subject, params,
                                                     runner):
     _masked_images(local_subject)
-    with pytest.raises(FileNotFoundError, match="--emit-world-pts"):
+    with pytest.raises(FileNotFoundError, match="bivbuilder-anatomy world"):
         cs.prepare(local_subject, params, arm="lge", runner=runner)
 
 
