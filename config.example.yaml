@@ -35,11 +35,13 @@ meshtool_dir: /opt/meshtool/bin
 # meshtools3d location (`anatomy mesh` only). meshtools3d is the in-house
 # volumetric mesher -- NOT meshtool above. Different program, different
 # install, different key. Point at the directory *containing* the binary, not
-# at the binary itself: a CMake build tree puts it at the top level, a bundled
-# release at <install>/bin. Only bundled releases ship a sibling <install>/lib,
+# at the binary itself: a CMake build tree and the v2.1.x release tarball put
+# it at the top level (the v2.1.x binary finds its lib/ by RUNPATH), older
+# bundled releases at <install>/bin. Use meshtools3d >= 2.1.0: `anatomy mesh`
+# writes its topology options (fix_pinches, expected_*) in every .par. Only bundled releases ship a sibling <install>/lib,
 # which pycemrg-meshing adds to LD_LIBRARY_PATH; a build tree linked against
 # system libraries needs nothing extra.
-# m3d_dir: /opt/meshtools3d/bin
+# m3d_dir: /opt/meshtools3d-2.1.1-linux-x86_64
 
 # Optional layout overrides (defaults shown). Set these when your on-disk
 # directory names diverge from the defaults -- common case for legacy data.

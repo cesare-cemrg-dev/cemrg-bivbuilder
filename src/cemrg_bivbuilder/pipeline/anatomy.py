@@ -704,6 +704,17 @@ def to_inr(subj: Subject, force: bool = False) -> Path:
     return dst
 
 
+M3D_TOPOLOGY_DEFAULTS: dict[str, str] = {
+    "topology_tags": "2,103,201,202,203,204",
+    "fix_pinches": "1",
+    "expected_surfaces": "3",
+    "expected_genus": "0",
+}
+
+# meshtools3d exit code when the mesh is written but fails the topology check.
+M3D_EXIT_TOPOLOGY = 2
+
+
 def _mesh_overrides(params: MeshParams,
                     overrides: dict[str, dict[str, str]] | None) -> dict:
     """Merge the promoted MeshParams knobs with the user's ``--set`` values.
@@ -713,6 +724,10 @@ def _mesh_overrides(params: MeshParams,
     """
     merged: dict[str, dict[str, str]] = {
         "output": {"out_vtk": "1" if params.out_vtk else "0"},
+        # meshtools3d >= 2.1.0 topology repair and check (recommended set,
+        # tested on 48 Stanford hearts). A failed check exits with code 2;
+        # see build_mesh. Older builds do not know these keys.
+        "meshing": dict(M3D_TOPOLOGY_DEFAULTS),
     }
     for section, kvs in (overrides or {}).items():
         merged.setdefault(section, {}).update(kvs)
@@ -771,7 +786,28 @@ def build_mesh(subj: Subject, params: MeshParams,
     logger.info("meshtools3d: %s", runner.resolve_binary())
     # run() takes the JOB (it reads job.parfile_path itself, which is why the
     # params.save above must happen first) and returns a MeshingResult.
-    result = runner.run(job)
+    from pycemrg.system import CommandExecutionError
+
+    flag = out_dir / f"{name}.TOPOLOGY_CHECK_FAILED.txt"
+    flag.unlink(missing_ok=True)
+    try:
+        result = runner.run(job)
+    except CommandExecutionError as err:
+        # Exit 2: meshtools3d wrote the mesh but its topology check failed
+        # (e.g. surface pinch vertices with the void on both sides). Keep the
+        # mesh, warn, and leave a flag file so batch scripts can list it.
+        # Any other non-zero exit is a real error.
+        if err.returncode != M3D_EXIT_TOPOLOGY or not all(
+                p.exists() for p in expected):
+            raise
+        lines = [ln for ln in (err.stderr or "").splitlines()
+                 if "TOPOLOGY CHECK FAILED" in ln] or ["exit code 2"]
+        flag.write_text("\n".join(lines) + "\n")
+        for ln in lines:
+            logger.warning("meshtools3d: %s", ln)
+        logger.warning("Mesh kept, but check it (flag: %s).", flag)
+        from types import SimpleNamespace
+        result = SimpleNamespace(outdir=out_dir)
     logger.info("meshtools3d finished; outdir=%s", result.outdir)
 
     # meshtool — CARP's mesh utility, a different program with a different
